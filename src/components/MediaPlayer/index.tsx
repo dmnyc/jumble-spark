@@ -14,7 +14,6 @@ function probeMediaType(url: string): Promise<'video' | 'audio' | null> {
     const video = document.createElement('video')
     video.src = url
     video.preload = 'metadata'
-    video.crossOrigin = 'anonymous'
 
     const cleanup = () => {
       video.onloadedmetadata = null
