@@ -1,6 +1,6 @@
 import { SPECIAL_TRUST_SCORE_FILTER_ID } from '@/constants'
 import client from '@/services/client.service'
-import fayan from '@/services/fayan.service'
+import relatrTrust from '@/services/relatr-trust.service'
 import storage from '@/services/local-storage.service'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { useNostr } from './NostrProvider'
@@ -48,6 +48,10 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
       followings.forEach((pubkey) => {
         if (!wotScoreMap.has(pubkey)) wotScoreMap.set(pubkey, 0)
       })
+      // Warm Relatr ranks for the follow graph so trust-filter checks on
+      // feed authors mostly hit the in-memory cache instead of racing the
+      // 5s subscription timeout at scroll time.
+      relatrTrust.warmRanks(followings)
 
       const batchSize = 20
       for (let i = 0; i < followings.length; i += batchSize) {
@@ -81,9 +85,9 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
   const isSpammer = useCallback(
     async (pubkey: string) => {
       if (isUserTrusted(pubkey)) return false
-      const percentile = await fayan.fetchUserPercentile(pubkey)
-      if (percentile === null) return false
-      return percentile < 60
+      const rank = await relatrTrust.getFilterRank(pubkey)
+      if (rank === undefined) return false // Relatr unreachable → fail open
+      return (rank ?? 0) < 60 // unranked → rank 0 → counts as spam
     },
     [isUserTrusted]
   )
@@ -136,10 +140,16 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
       // WoT users always have 100% trust score
       if (wotScoreMap.has(pubkey)) return true
 
-      // Get percentile from reputation system
-      const percentile = await fayan.fetchUserPercentile(pubkey)
-      if (percentile === null) return true // If no data, indicate the trust server is down, so allow the user
-      return percentile >= minScore
+      // Rank comes from Relatr (graph-distance based), not fayan
+      // (follower-percentile based): follow-for-follow spam networks game
+      // fayan into the 90s but stay unranked on Relatr. Three-state:
+      // - undefined → Relatr unreachable → fail open (allow)
+      // - null      → definitively unranked → counts as rank 0 → hidden at
+      //               any threshold > 0
+      // - number    → pass at rank >= minScore
+      const rank = await relatrTrust.getFilterRank(pubkey)
+      if (rank === undefined) return true
+      return (rank ?? 0) >= minScore
     },
     [currentPubkey]
   )
