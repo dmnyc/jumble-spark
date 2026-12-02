@@ -62,4 +62,11 @@ describe('isImage / isMedia on BUD-10 blossom URIs', () => {
     expect(isImage(`blossom:${'a'.repeat(64)}.mp4`)).toBe(false)
     expect(isMedia(FIELD_URI)).toBe(false)
   })
+
+  it('preserves the blossom: prefix when truncating', () => {
+    const truncated = truncateUrl(FIELD_URI, 30)
+    expect(truncated.startsWith('blossom:d819b922')).toBe(true)
+    expect(truncated.endsWith('...')).toBe(true)
+    expect(truncated.length).toBe(30)
+  })
 })

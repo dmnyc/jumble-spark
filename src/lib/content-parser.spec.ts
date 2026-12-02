@@ -207,4 +207,30 @@ describe('BUD-10 blossom references', () => {
     expect(nodes.filter((n) => n.type === 'bare-url')).toEqual([])
     expect(nodes).toContainEqual({ type: 'images', data: [FIELD_URI] })
   })
+
+  it('leaves ordinary prose containing blossom: untouched', () => {
+    expect(parseNote('cherry blossom:beautiful')).toEqual([
+      { type: 'text', data: 'cherry blossom:beautiful' }
+    ])
+    expect(parseNote('blossom:not-a-hash and blossom:123')).toEqual([
+      { type: 'text', data: 'blossom:not-a-hash and blossom:123' }
+    ])
+    // 65 hex chars is not a valid SHA-256 hash
+    const tooLong = `blossom:${'a'.repeat(65)}.jpg`
+    expect(parseNote(tooLong)).toEqual([{ type: 'text', data: tooLong }])
+  })
+
+  it('handles trailing sentence punctuation and parentheses cleanly', () => {
+    const uri = `blossom:${'a'.repeat(64)}.jpg`
+    expect(parseNote(`See ${uri}.`)).toEqual([
+      { type: 'text', data: 'See ' },
+      { type: 'images', data: [uri] },
+      { type: 'text', data: '.' }
+    ])
+    expect(parseNote(`(${uri})`)).toEqual([
+      { type: 'text', data: '(' },
+      { type: 'images', data: [uri] },
+      { type: 'text', data: ')' }
+    ])
+  })
 })

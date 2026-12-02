@@ -90,7 +90,7 @@ export default function Image({
           )}
         </div>
       )}
-      {!hasError && (
+      {!hasError && imageUrl && (
         <img
           src={imageUrl}
           alt={alt}

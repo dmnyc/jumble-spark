@@ -106,4 +106,154 @@ describe('BlossomUriResolverService', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(isBlossomUri('blossom:not-a-hash')).toBe(true)
   })
+
+  it('probes video/audio URIs with HEAD instead of downloading full bytes', async () => {
+    const hash = 'c'.repeat(64)
+    const uri = `blossom:${hash}.mp4?xs=vid.example.com&sz=50000000`
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      expect(init?.method).toBe('HEAD')
+      return Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: { 'content-type': 'video/mp4', 'content-length': '50000000' }
+        })
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(blossomUriResolver.resolve(uri)).resolves.toBe(`https://vid.example.com/${hash}`)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects HTML error pages and mismatched sz on HEAD probes, and falls back to Range GET on 405', async () => {
+    const hash = 'd'.repeat(64)
+    const uri = `blossom:${hash}.mp4?xs=html.example.com&xs=wrongsize.example.com&xs=nohead.example.com&sz=2048`
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('https://html.example.com/')) {
+        return Promise.resolve(
+          new Response(null, { status: 200, headers: { 'content-type': 'text/html' } })
+        )
+      }
+      if (url.startsWith('https://wrongsize.example.com/')) {
+        return Promise.resolve(
+          new Response(null, {
+            status: 200,
+            headers: { 'content-type': 'video/mp4', 'content-length': '999' }
+          })
+        )
+      }
+      if (init?.method === 'HEAD') {
+        return Promise.resolve(new Response(null, { status: 405 }))
+      }
+      expect((init?.headers as Record<string, string>)?.Range).toBe('bytes=0-0')
+      return Promise.resolve(
+        new Response(new Uint8Array([0]), {
+          status: 206,
+          headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-0/2048' }
+        })
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(blossomUriResolver.resolve(uri)).resolves.toBe(
+      `https://nohead.example.com/${hash}`
+    )
+  })
+
+  it('invokes getFallbackServers lazily only when xs hints fail', async () => {
+    const payload1 = 'found on xs'
+    const uri1 = await makeUri(payload1, ['xs-hit.example.com'])
+    const hash1 = parseBlossomUri(uri1)!.sha256
+    const fallback1 = vi.fn(() => Promise.resolve(['fallback.example.com']))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse(encoder.encode(payload1))))
+    )
+
+    await expect(
+      blossomUriResolver.resolve(uri1, { getFallbackServers: fallback1 })
+    ).resolves.toBe(`https://xs-hit.example.com/${hash1}`)
+    expect(fallback1).not.toHaveBeenCalled()
+
+    const payload2 = 'only on fallback'
+    const uri2 = await makeUri(payload2, ['dead.example.com'])
+    const hash2 = parseBlossomUri(uri2)!.sha256
+    const fallback2 = vi.fn(() => Promise.resolve(['backup.example.com']))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve(
+          url.startsWith('https://backup.example.com/')
+            ? jsonResponse(encoder.encode(payload2))
+            : jsonResponse(null, 404)
+        )
+      )
+    )
+
+    await expect(
+      blossomUriResolver.resolve(uri2, { getFallbackServers: fallback2 })
+    ).resolves.toBe(`https://backup.example.com/${hash2}`)
+    expect(fallback2).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a no-fallback miss block a subsequent call with fallback servers', async () => {
+    const payload = 'found via fallback after initial miss'
+    const hash = await sha256Hex(encoder.encode(payload))
+    const uri = `blossom:${hash}.jpg`
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        url.startsWith('https://author-server.example.com/')
+          ? jsonResponse(encoder.encode(payload))
+          : jsonResponse(null, 404)
+      )
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(blossomUriResolver.resolve(uri)).resolves.toBeNull()
+    await expect(
+      blossomUriResolver.resolve(uri, {
+        getFallbackServers: () => Promise.resolve(['author-server.example.com'])
+      })
+    ).resolves.toBe(`https://author-server.example.com/${hash}`)
+  })
+
+  it('enforces allowInsecure on both resolve and peek', async () => {
+    const payload = 'insecure host blob'
+    const hash = await sha256Hex(encoder.encode(payload))
+    const uri = `blossom:${hash}.jpg?xs=http%3A%2F%2Finsecure.example.com`
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(encoder.encode(payload))))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(blossomUriResolver.resolve(uri)).resolves.toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await expect(blossomUriResolver.resolve(uri, { allowInsecure: true })).resolves.toBe(
+      `http://insecure.example.com/${hash}`
+    )
+    expect(blossomUriResolver.peek(uri, false)).toBeUndefined()
+    expect(blossomUriResolver.peek(uri, true)).toBe(`http://insecure.example.com/${hash}`)
+  })
+
+  it('deduplicates concurrent in-flight resolutions for the same URI', async () => {
+    const payload = 'concurrent blob'
+    const uri = await makeUri(payload, ['dedup.example.com'])
+    const hash = parseBlossomUri(uri)!.sha256
+    let release!: () => void
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(jsonResponse(encoder.encode(payload)))
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const p1 = blossomUriResolver.resolve(uri)
+    const p2 = blossomUriResolver.resolve(uri)
+    release()
+    await expect(Promise.all([p1, p2])).resolves.toEqual([
+      `https://dedup.example.com/${hash}`,
+      `https://dedup.example.com/${hash}`
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })

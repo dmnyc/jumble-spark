@@ -19,6 +19,15 @@ export type TBlossomUri = {
 
 const HEX64_RE = /^[0-9a-f]{64}$/i
 const EXT_RE = /^[a-z0-9]+$/i
+const POSITIVE_INT_RE = /^\d+$/
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
 
 export function isBlossomUri(raw: string): boolean {
   return raw.toLowerCase().startsWith(BLOSSOM_SCHEME)
@@ -44,15 +53,17 @@ export function parseBlossomUri(raw: string): TBlossomUri | null {
     for (const pair of query.split('&')) {
       const eq = pair.indexOf('=')
       if (eq <= 0) continue
-      const key = pair.slice(0, eq)
-      const value = pair.slice(eq + 1)
+      const key = safeDecodeURIComponent(pair.slice(0, eq))
+      const value = safeDecodeURIComponent(pair.slice(eq + 1))
       if (key === 'xs') {
         if (value) serverHints.push(value)
       } else if (key === 'as') {
         if (HEX64_RE.test(value)) authors.push(value.toLowerCase())
       } else if (key === 'sz') {
-        const n = Number(value)
-        if (Number.isFinite(n)) sizeBytes = n
+        if (POSITIVE_INT_RE.test(value)) {
+          const n = Number(value)
+          if (Number.isSafeInteger(n) && n > 0) sizeBytes = n
+        }
       }
     }
   }
@@ -62,11 +73,36 @@ export function parseBlossomUri(raw: string): TBlossomUri | null {
 /**
  * The BUD-01 blob route on `server` — `https://<host>/<sha256>`, without the
  * extension: the bare hash is the canonical GET, and some servers 404 the
- * extended path. A hint that already carries a scheme is used as-is.
+ * extended path. A hint that already carries an http(s) scheme is validated;
+ * non-web schemes (e.g. `data:`, `javascript:`, `file:`) and insecure `http:`
+ * hosts (unless `allowInsecure` is true or the host is `.onion`) are rejected.
  */
-export function blossomCandidateUrl(uri: TBlossomUri, server: string): string {
-  const base = server.includes('://')
-    ? server.replace(/\/+$/, '')
-    : `https://${server}`.replace(/\/+$/, '')
-  return `${base}/${uri.sha256}`
+export function blossomCandidateUrl(
+  uri: TBlossomUri,
+  server: string,
+  { allowInsecure = false }: { allowInsecure?: boolean } = {}
+): string | null {
+  const trimmed = server.trim()
+  if (!trimmed) return null
+
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+  const isNonAuthorityScheme = !hasScheme && trimmed.includes(':') && !/^[^/]+:\d+(?:\/|$)/.test(trimmed)
+  const raw = hasScheme || isNonAuthorityScheme ? trimmed : `https://${trimmed}`
+
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null
+  }
+  if (!parsed.hostname) return null
+  if (!allowInsecure && parsed.protocol === 'http:' && !parsed.hostname.endsWith('.onion')) {
+    return null
+  }
+
+  const basePath = parsed.pathname.replace(/\/+$/, '')
+  return `${parsed.origin}${basePath}/${uri.sha256}`
 }

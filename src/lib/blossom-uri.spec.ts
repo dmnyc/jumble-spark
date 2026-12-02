@@ -43,10 +43,25 @@ describe('parseBlossomUri', () => {
     expect(parseBlossomUri('blossom:')).toBeNull()
     expect(parseBlossomUri('blossom:d819.jpg')).toBeNull()
   })
+
+  it('percent-decodes xs hints and validates sz strictly as a positive integer', () => {
+    const hash = 'b'.repeat(64)
+    const uri = parseBlossomUri(
+      `blossom:${hash}.jpg?xs=https%3A%2F%2Fcdn.satellite.earth&sz=42`
+    )
+    expect(uri!.serverHints).toEqual(['https://cdn.satellite.earth'])
+    expect(uri!.sizeBytes).toBe(42)
+
+    expect(parseBlossomUri(`blossom:${hash}.jpg?sz=`)!.sizeBytes).toBeNull()
+    expect(parseBlossomUri(`blossom:${hash}.jpg?sz=0`)!.sizeBytes).toBeNull()
+    expect(parseBlossomUri(`blossom:${hash}.jpg?sz=-5`)!.sizeBytes).toBeNull()
+    expect(parseBlossomUri(`blossom:${hash}.jpg?sz=12.5`)!.sizeBytes).toBeNull()
+    expect(parseBlossomUri(`blossom:${hash}.jpg?sz=abc`)!.sizeBytes).toBeNull()
+  })
 })
 
 describe('blossomCandidateUrl', () => {
-  it('uses the bare hash on https', () => {
+  it('uses the bare hash on https and preserves optional base path', () => {
     const uri = parseBlossomUri(FIELD_URI)!
     expect(blossomCandidateUrl(uri, 'blossom.laantungir.net')).toBe(
       'https://blossom.laantungir.net/d819b922fbbf3a47e606dab12a6c316b9a0445ff4aa69d749d638ce83884cf1c'
@@ -55,6 +70,35 @@ describe('blossomCandidateUrl', () => {
     expect(blossomCandidateUrl(uri, 'https://cdn.satellite.earth/')).toBe(
       'https://cdn.satellite.earth/d819b922fbbf3a47e606dab12a6c316b9a0445ff4aa69d749d638ce83884cf1c'
     )
+    expect(blossomCandidateUrl(uri, 'https://cdn.satellite.earth/blossom/')).toBe(
+      'https://cdn.satellite.earth/blossom/d819b922fbbf3a47e606dab12a6c316b9a0445ff4aa69d749d638ce83884cf1c'
+    )
+  })
+
+  it('rejects non-web schemes and enforces allowInsecure for http hosts', () => {
+    const uri = parseBlossomUri(FIELD_URI)!
+    expect(blossomCandidateUrl(uri, 'data:image/svg+xml;base64,PHN2Zz4=#://')).toBeNull()
+    expect(blossomCandidateUrl(uri, 'javascript:alert(1)')).toBeNull()
+    expect(blossomCandidateUrl(uri, 'file:///etc/passwd')).toBeNull()
+    expect(blossomCandidateUrl(uri, 'http://insecure.example.com')).toBeNull()
+    expect(blossomCandidateUrl(uri, 'http://insecure.example.com', { allowInsecure: true })).toBe(
+      `http://insecure.example.com/${uri.sha256}`
+    )
+    // .onion hosts are allowed over http without allowInsecure (consistent with isInsecureUrl)
+    expect(blossomCandidateUrl(uri, 'http://example.onion')).toBe(
+      `http://example.onion/${uri.sha256}`
+    )
+  })
+
+  it('strips untrusted query, fragment, and credentials from xs hints', () => {
+    const uri = parseBlossomUri(FIELD_URI)!
+    expect(blossomCandidateUrl(uri, 'https://user:pass@evil.example.com?foo=bar#frag')).toBe(
+      `https://evil.example.com/${uri.sha256}`
+    )
+    expect(blossomCandidateUrl(uri, 'evil.example.com?foo=bar#frag')).toBe(
+      `https://evil.example.com/${uri.sha256}`
+    )
+    expect(blossomCandidateUrl(uri, 'user:pass@evil.example.com')).toBeNull()
   })
 })
 

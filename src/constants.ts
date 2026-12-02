@@ -229,8 +229,9 @@ export const DEFAULT_FEED_TABS: TFeedTabConfig[] = [
 
 // BUD-10 `blossom:` references are claimed whole (query hints included), so
 // the bare-domain pass can't linkify the dotted server hosts inside them.
+// Require a 64-hex hash so ordinary prose like `blossom:beautiful` isn't captured.
 export const URL_REGEX =
-  /(?:https?:\/\/|blossom:)[\w\p{L}\p{N}\p{M}&.\-/?=#@%+_:!~*()$,;'|[\]^]+[^\s.,;:'"(\]}!?，。；："'！？】）]/giu
+  /(?:https?:\/\/[\w\p{L}\p{N}\p{M}&.\-/?=#@%+_:!~*()$,;'|[\]^]+[^\s.,;:'"(\]}!?，。；："'！？】）]|(?<![\w\p{L}\p{N}])blossom:[0-9a-f]{64}(?![\w\p{L}\p{N}])(?:\.[a-z0-9]+(?![\w\p{L}\p{N}]))?(?:\?[\w\p{L}\p{N}\p{M}&.\-/?=#@%+_:!~*()$,;'|[\]^]*[^\s.,;:'"(\]}!?，。；："'！？】）])?)/giu
 export const WS_URL_REGEX =
   /wss?:\/\/[\w\p{L}\p{N}\p{M}&.\-/?=#@%+_:!~*()$,;'|[\]^]+[^\s.,;:'"(\]}!?，。；："'！？】）]/giu
 export const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/

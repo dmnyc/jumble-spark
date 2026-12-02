@@ -12,6 +12,7 @@ import {
   EmbeddedWebsocketUrlParser,
   parseContent
 } from '@/lib/content-parser'
+import { isBlossomUri } from '@/lib/blossom-uri'
 import { getImetaInfosFromEvent } from '@/lib/event'
 import { containsMarkdown } from '@/lib/markdown'
 import { getEmojiInfosFromEmojiTags, getImetaInfoFromImetaTag } from '@/lib/tag'
@@ -110,7 +111,9 @@ export default function Content({
 
       const emojiInfos = getEmojiInfosFromEmojiTags(event?.tags)
 
-      const lastNormalUrlNode = nodes.findLast((node) => node.type === 'url')
+      const lastNormalUrlNode = nodes.findLast(
+        (node) => node.type === 'url' && !isBlossomUri(node.data)
+      )
       const lastNormalUrl =
         typeof lastNormalUrlNode?.data === 'string' ? lastNormalUrlNode.data : undefined
 

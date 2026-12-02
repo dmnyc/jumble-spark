@@ -251,6 +251,9 @@ function checkFileExtension(url: string, extensions: string[]): boolean {
 }
 
 export const truncateUrl = (url: string, maxLength: number = 40) => {
+  if (isBlossomUri(url)) {
+    return url.length > maxLength ? url.slice(0, maxLength - 3) + '...' : url
+  }
   try {
     const urlObj = new URL(url)
     let domain = urlObj.hostname
