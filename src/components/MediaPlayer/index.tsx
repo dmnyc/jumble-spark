@@ -1,5 +1,7 @@
+import { isBlossomUri, parseBlossomUri } from '@/lib/blossom-uri'
 import { cn } from '@/lib/utils'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
+import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import blossomService from '@/services/blossom.service'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -48,6 +50,7 @@ export default function MediaPlayer({
 }) {
   const { t } = useTranslation()
   const { autoLoadMedia } = useContentPolicy()
+  const { allowInsecureConnection } = useUserPreferences()
   const [display, setDisplay] = useState(autoLoadMedia)
   const [mediaType, setMediaType] = useState<'video' | 'audio' | null>(null)
   const [error, setError] = useState(false)
@@ -75,18 +78,33 @@ export default function MediaPlayer({
 
     const detect = async () => {
       let extension: string | undefined
-      try {
-        extension = new URL(src).pathname.split('.').pop()?.toLowerCase()
-      } catch {
-        // ignore
+      if (isBlossomUri(src)) {
+        extension = parseBlossomUri(src)?.ext ?? undefined
+      } else {
+        try {
+          extension = new URL(src).pathname.split('.').pop()?.toLowerCase()
+        } catch {
+          // ignore
+        }
       }
       if (extension && AUDIO_EXTENSIONS.includes(extension)) {
         if (!cancelled) setMediaType('audio')
         return
       }
 
-      let probeUrl = pubkey ? await blossomService.getValidUrl(src, pubkey) : src
+      // A BUD-10 `blossom:` URI resolves against its own server hints (and `as`
+      // authors), so it needs the service even without a pubkey.
+      let probeUrl =
+        pubkey || isBlossomUri(src)
+          ? await blossomService.getValidUrl(src, pubkey, {
+              allowInsecure: allowInsecureConnection
+            })
+          : src
       if (cancelled) return
+      if (isBlossomUri(probeUrl)) {
+        setError(true)
+        return
+      }
 
       while (!cancelled) {
         const type = await probeMediaType(probeUrl)
@@ -111,7 +129,7 @@ export default function MediaPlayer({
     return () => {
       cancelled = true
     }
-  }, [src, pubkey, display, mustLoad])
+  }, [src, pubkey, display, mustLoad, allowInsecureConnection])
 
   if (error) {
     return <ExternalLink url={src} />

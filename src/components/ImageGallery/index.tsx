@@ -1,7 +1,9 @@
 import { useImageSave } from '@/hooks/useImageSave'
+import { isBlossomUri } from '@/lib/blossom-uri'
 import { randomString } from '@/lib/random'
 import { cn } from '@/lib/utils'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
+import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import blossomService from '@/services/blossom.service'
 import modalManager from '@/services/modal-manager.service'
 import { TImetaInfo } from '@/types'
@@ -31,12 +33,21 @@ export default function ImageGallery({
   const id = useMemo(() => `image-gallery-${randomString()}`, [])
   const { t } = useTranslation()
   const { autoLoadMedia } = useContentPolicy()
+  const { allowInsecureConnection } = useUserPreferences()
   const [index, setIndex] = useState(-1)
-  const [slides, setSlides] = useState<{ src: string }[]>(images.map(({ url }) => ({ src: url })))
+  const [slides, setSlides] = useState<{ src: string }[]>(() =>
+    images.map(({ url, pubkey }) => ({
+      src:
+        blossomService.peekValidUrl(url, pubkey, allowInsecureConnection) ??
+        (isBlossomUri(url) ? '' : url)
+    }))
+  )
   const [naturalWidths, setNaturalWidths] = useState<Record<string, number>>({})
   const saveLightboxImage = useImageSave(slides[index]?.src, index >= 0)
-  const handleImageLoad = (url: string, img: HTMLImageElement) => {
-    setNaturalWidths((prev) => (prev[url] ? prev : { ...prev, [url]: img.naturalWidth }))
+  const handleImageLoad = (originalUrl: string, img: HTMLImageElement) => {
+    setNaturalWidths((prev) =>
+      prev[originalUrl] ? prev : { ...prev, [originalUrl]: img.naturalWidth }
+    )
   }
   useEffect(() => {
     if (index >= 0) {
@@ -49,10 +60,12 @@ export default function ImageGallery({
   }, [index])
 
   useEffect(() => {
+    let cancelled = false
     const loadImages = async () => {
-      const slides = await Promise.all(
+      const nextSlides = await Promise.all(
         images.map(({ url, pubkey }) => {
           return new Promise<{ src: string }>((resolve) => {
+            const fallbackSrc = isBlossomUri(url) ? '' : url
             const img = new window.Image()
             let validUrl = url
             img.onload = () => {
@@ -65,19 +78,23 @@ export default function ImageGallery({
                   validUrl = nextUrl
                   resolve({ src: validUrl })
                 } else {
-                  resolve({ src: url })
+                  resolve({ src: fallbackSrc })
                 }
               })
             }
-            if (pubkey) {
+            if (pubkey || isBlossomUri(url)) {
               blossomService
-                .getValidUrl(url, pubkey)
+                .getValidUrl(url, pubkey, { allowInsecure: allowInsecureConnection })
                 .then((u) => {
+                  if (isBlossomUri(u)) {
+                    resolve({ src: '' })
+                    return
+                  }
                   validUrl = u
                   img.src = validUrl
                 })
                 .catch(() => {
-                  resolve({ src: url })
+                  resolve({ src: fallbackSrc })
                 })
             } else {
               img.src = url
@@ -85,11 +102,16 @@ export default function ImageGallery({
           })
         })
       )
-      setSlides(slides)
+      if (!cancelled) {
+        setSlides(nextSlides)
+      }
     }
 
     loadImages()
-  }, [images])
+    return () => {
+      cancelled = true
+    }
+  }, [images, allowInsecureConnection])
 
   const handlePhotoClick = (event: React.MouseEvent, current: number) => {
     event.stopPropagation()
@@ -128,7 +150,7 @@ export default function ImageGallery({
         }}
         image={image}
         onClick={(e) => handlePhotoClick(e, 0)}
-        onImageLoad={handleImageLoad}
+        onImageLoad={(_, img) => handleImageLoad(image.url, img)}
       />
     )
   } else if (displayImages.length === 2 || displayImages.length === 4) {

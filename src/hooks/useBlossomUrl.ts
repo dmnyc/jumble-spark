@@ -1,3 +1,4 @@
+import { isBlossomUri } from '@/lib/blossom-uri'
 import { isInsecureUrl } from '@/lib/url'
 import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import blossomService from '@/services/blossom.service'
@@ -9,10 +10,19 @@ function computeInitial(src: string, pubkey: string | undefined, allowInsecureCo
   if (!allowInsecureConnection && isInsecureUrl(src)) {
     return { url: undefined, error: true }
   }
+  if (isBlossomUri(src)) {
+    return {
+      url: blossomService.peekValidUrl(src, pubkey, allowInsecureConnection),
+      error: false
+    }
+  }
   if (!pubkey) {
     return { url: src, error: false }
   }
-  return { url: blossomService.peekValidUrl(src, pubkey), error: false }
+  return {
+    url: blossomService.peekValidUrl(src, pubkey, allowInsecureConnection) ?? src,
+    error: false
+  }
 }
 
 export function useBlossomUrl(src: string, pubkey?: string) {
@@ -27,26 +37,57 @@ export function useBlossomUrl(src: string, pubkey?: string) {
       return
     }
 
-    if (!pubkey) {
+    const blossomUri = isBlossomUri(src)
+
+    // A BUD-10 `blossom:` URI resolves against its own server hints (and `as`
+    // authors), so it needs the service even without a pubkey.
+    if (!pubkey && !blossomUri) {
       setState({ url: src, error: false })
       return
     }
 
-    let cancelled = false
-    const timer = setTimeout(() => {
-      if (cancelled) return
-      setState({ url: src, error: false })
-    }, FALLBACK_TIMEOUT_MS)
+    const initial = computeInitial(src, pubkey, allowInsecureConnection)
+    setState(initial)
+    if (blossomUri && initial.url) {
+      return
+    }
 
-    blossomService.getValidUrl(src, pubkey).then((validUrl) => {
-      if (cancelled) return
-      setState({ url: validUrl, error: false })
-      clearTimeout(timer)
-    })
+    let cancelled = false
+    // The 5s raw-src fallback only applies to http(s) URLs — browsers can never
+    // load a raw `blossom:` URI, and the resolver manages its own timeout.
+    const timer = blossomUri
+      ? undefined
+      : setTimeout(() => {
+          if (cancelled) return
+          setState({ url: src, error: false })
+        }, FALLBACK_TIMEOUT_MS)
+
+    blossomService
+      .getValidUrl(src, pubkey, { allowInsecure: allowInsecureConnection })
+      .then((validUrl) => {
+        if (cancelled) return
+        if (timer) clearTimeout(timer)
+        if (blossomUri && isBlossomUri(validUrl)) {
+          setState({ url: undefined, error: true })
+          return
+        }
+        if (!allowInsecureConnection && isInsecureUrl(validUrl)) {
+          setState({ url: undefined, error: true })
+          return
+        }
+        setState({ url: validUrl, error: false })
+      })
+      .catch(() => {
+        if (cancelled) return
+        if (timer) clearTimeout(timer)
+        if (blossomUri) {
+          setState({ url: undefined, error: true })
+        }
+      })
 
     return () => {
       cancelled = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
     }
   }, [src, pubkey, allowInsecureConnection])
 

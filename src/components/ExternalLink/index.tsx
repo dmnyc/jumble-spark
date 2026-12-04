@@ -7,10 +7,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { isBlossomUri } from '@/lib/blossom-uri'
 import { toExternalContent } from '@/lib/link'
 import { getSafeExternalUrl, truncateUrl } from '@/lib/url'
 import { cn } from '@/lib/utils'
 import { useScreenSize } from '@/providers/ScreenSizeProvider'
+import { useUserPreferences } from '@/providers/UserPreferencesProvider'
+import blossomService from '@/services/blossom.service'
 import { Copy, ExternalLink as ExternalLinkIcon, MessageSquare } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -29,10 +32,20 @@ export default function ExternalLink({
 }) {
   const { t } = useTranslation()
   const { isSmallScreen } = useScreenSize()
+  const { allowInsecureConnection } = useUserPreferences()
   const { push } = useSecondaryPage()
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
   const displayUrl = useMemo(() => truncateUrl(url), [url])
-  const safeUrl = useMemo(() => getSafeExternalUrl(url), [url])
+  const isBlossom = useMemo(() => isBlossomUri(url), [url])
+  const safeUrl = useMemo(() => {
+    const direct = getSafeExternalUrl(url)
+    if (direct) return direct
+    if (isBlossom) {
+      const resolved = blossomService.peekValidUrl(url, undefined, allowInsecureConnection)
+      return resolved ? getSafeExternalUrl(resolved) : null
+    }
+    return null
+  }, [url, isBlossom, allowInsecureConnection])
 
   const openInNewTab = () => {
     if (safeUrl) window.open(safeUrl, '_blank', 'noreferrer')
@@ -65,11 +78,14 @@ export default function ExternalLink({
     }
   }
 
-  if (!safeUrl) {
+  if (!safeUrl && !isBlossom) {
     return <span className={cn('wrap-anywhere', className)}>{children ?? displayUrl}</span>
   }
 
   if (justOpenLink) {
+    if (!safeUrl) {
+      return <span className={cn('wrap-anywhere', className)}>{children ?? displayUrl}</span>
+    }
     return (
       <a
         href={safeUrl}
@@ -97,7 +113,7 @@ export default function ExternalLink({
       }}
       onClick={(e) => {
         e.stopPropagation()
-        if (e.ctrlKey || e.metaKey) {
+        if (safeUrl && (e.ctrlKey || e.metaKey)) {
           e.preventDefault()
           openInNewTab()
           return
@@ -107,7 +123,7 @@ export default function ExternalLink({
         }
       }}
       onAuxClick={(e) => {
-        if (e.button === 1) {
+        if (safeUrl && e.button === 1) {
           e.preventDefault()
           e.stopPropagation()
           openInNewTab()
@@ -126,14 +142,16 @@ export default function ExternalLink({
         <Drawer open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
           <DrawerContent title={t('Open link')}>
             <div className="py-2">
-              <Button
-                onClick={handleOpenLink}
-                className="w-full justify-start gap-4 p-6 text-lg [&_svg]:size-5"
-                variant="ghost"
-              >
-                <ExternalLinkIcon />
-                {t('Open link')}
-              </Button>
+              {safeUrl && (
+                <Button
+                  onClick={handleOpenLink}
+                  className="w-full justify-start gap-4 p-6 text-lg [&_svg]:size-5"
+                  variant="ghost"
+                >
+                  <ExternalLinkIcon />
+                  {t('Open link')}
+                </Button>
+              )}
               <Button
                 onClick={handleCopyLink}
                 className="w-full justify-start gap-4 p-6 text-lg [&_svg]:size-5"
@@ -142,14 +160,16 @@ export default function ExternalLink({
                 <Copy />
                 {t('Copy link')}
               </Button>
-              <Button
-                onClick={handleViewDiscussions}
-                className="w-full justify-start gap-4 p-6 text-lg [&_svg]:size-5"
-                variant="ghost"
-              >
-                <MessageSquare />
-                {t('View Nostr discussions')}
-              </Button>
+              {safeUrl && (
+                <Button
+                  onClick={handleViewDiscussions}
+                  className="w-full justify-start gap-4 p-6 text-lg [&_svg]:size-5"
+                  variant="ghost"
+                >
+                  <MessageSquare />
+                  {t('View Nostr discussions')}
+                </Button>
+              )}
             </div>
           </DrawerContent>
         </Drawer>
@@ -162,7 +182,7 @@ export default function ExternalLink({
       <DropdownMenuTrigger
         asChild
         onPointerDown={(e) => {
-          if (isNewTabClick(e)) {
+          if (safeUrl && isNewTabClick(e)) {
             e.preventDefault()
             e.stopPropagation()
             openInNewTab()
@@ -173,13 +193,13 @@ export default function ExternalLink({
           if (e.button === 1) e.preventDefault()
         }}
         onClick={(e) => {
-          if (e.ctrlKey || e.metaKey) {
+          if (safeUrl && (e.ctrlKey || e.metaKey)) {
             e.preventDefault()
             e.stopPropagation()
           }
         }}
         onAuxClick={(e) => {
-          if (e.button === 1) {
+          if (safeUrl && e.button === 1) {
             e.preventDefault()
             e.stopPropagation()
           }
@@ -195,18 +215,22 @@ export default function ExternalLink({
         </span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" onClick={(e) => e.stopPropagation()}>
-        <DropdownMenuItem onClick={handleOpenLink}>
-          <ExternalLinkIcon />
-          {t('Open link')}
-        </DropdownMenuItem>
+        {safeUrl && (
+          <DropdownMenuItem onClick={handleOpenLink}>
+            <ExternalLinkIcon />
+            {t('Open link')}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onClick={handleCopyLink}>
           <Copy />
           {t('Copy link')}
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={handleViewDiscussions}>
-          <MessageSquare />
-          {t('View Nostr discussions')}
-        </DropdownMenuItem>
+        {safeUrl && (
+          <DropdownMenuItem onClick={handleViewDiscussions}>
+            <MessageSquare />
+            {t('View Nostr discussions')}
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

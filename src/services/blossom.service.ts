@@ -1,5 +1,7 @@
 import { BoundedMap } from '@/lib/bounded-map'
+import { isBlossomUri, parseBlossomUri } from '@/lib/blossom-uri'
 import blossomCache from '@/services/blossom-cache.service'
+import blossomUriResolver from '@/services/blossom-uri-resolver.service'
 import client from '@/services/client.service'
 import { getHashFromURL } from 'blossom-client-sdk'
 
@@ -24,7 +26,10 @@ class BlossomService {
     return BlossomService.instance
   }
 
-  peekValidUrl(url: string, pubkey: string): string {
+  peekValidUrl(url: string, pubkey?: string, allowInsecure = false): string | undefined {
+    if (isBlossomUri(url)) {
+      return blossomUriResolver.peek(url, allowInsecure)
+    }
     const cache = this.cacheMap.get(url)
     if (cache?.validUrl) {
       return cache.validUrl
@@ -33,7 +38,37 @@ class BlossomService {
     return localUrl ?? url
   }
 
-  async getValidUrl(url: string, pubkey: string): Promise<string> {
+  async getValidUrl(
+    url: string,
+    pubkey?: string,
+    options?: { allowInsecure?: boolean }
+  ): Promise<string> {
+    if (isBlossomUri(url)) {
+      // The URI names no server: resolve it against its own `xs` hints first,
+      // and only query kind:10063 lists (for `as` authors + the note author)
+      // if the hints miss. Returns the URI itself when nothing checks out so
+      // callers transition to their error state.
+      const parsed = parseBlossomUri(url)
+      const fallbackPubkeys = [
+        ...new Set([...(parsed?.authors ?? []), ...(pubkey ? [pubkey] : [])])
+      ]
+      const getFallbackServers =
+        fallbackPubkeys.length > 0
+          ? async () => {
+              const lists = await Promise.all(
+                fallbackPubkeys.map((pk) => client.fetchBlossomServerList(pk).catch(() => []))
+              )
+              return lists.flat()
+            }
+          : undefined
+      return (
+        (await blossomUriResolver.resolve(url, {
+          getFallbackServers,
+          allowInsecure: options?.allowInsecure
+        })) ?? url
+      )
+    }
+
     const cache = this.cacheMap.get(url)
     if (cache) {
       return cache.validUrl ?? cache.url
@@ -66,6 +101,9 @@ class BlossomService {
   }
 
   async tryNextUrl(originalUrl: string): Promise<string | null> {
+    if (isBlossomUri(originalUrl)) {
+      return null
+    }
     const entry = this.cacheMap.get(originalUrl)
     if (!entry) {
       return null
@@ -120,6 +158,11 @@ class BlossomService {
   }
 
   markAsSuccess(originalUrl: string, successUrl: string) {
+    // The URI resolver caches blossom URIs on verified resolution; an <img>
+    // load event adds nothing it doesn't already know.
+    if (isBlossomUri(originalUrl)) {
+      return
+    }
     const entry = this.cacheMap.get(originalUrl)
     if (!entry) {
       this.cacheMap.set(originalUrl, {
