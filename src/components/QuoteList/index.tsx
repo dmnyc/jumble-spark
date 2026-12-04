@@ -6,7 +6,7 @@ import {
   isProtectedEvent,
   isReplaceableEvent
 } from '@/lib/event'
-import { getDefaultRelayUrls, mergeRelayUrls } from '@/lib/relay'
+import { getInteractionRelayUrls } from '@/lib/relay'
 import { useUserTrust } from '@/providers/UserTrustProvider'
 import client from '@/services/client.service'
 import { TFeedSubRequest } from '@/types'
@@ -32,15 +32,16 @@ export default function QuoteList({
   useEffect(() => {
     let cancelled = false
     async function init() {
-      let relayUrls = getDefaultRelayUrls().slice(0, 5)
+      let relayUrls = getInteractionRelayUrls()
       const filters: Filter[] = []
       if (event) {
         const relayList = await client.fetchRelayList(getEventAuthorPubkey(event))
         const seenOn = client.getSeenEventRelayUrls(event.id)
-        const baseRelays = mergeRelayUrls(5, relayList.read, getDefaultRelayUrls())
-        relayUrls = isProtectedEvent(event)
-          ? mergeRelayUrls(baseRelays, seenOn)
-          : mergeRelayUrls(5, baseRelays, seenOn)
+        relayUrls = getInteractionRelayUrls({
+          authorReadRelays: relayList.read,
+          seenOnRelays: seenOn,
+          isProtected: isProtectedEvent(event)
+        })
 
         const isReplaceable = isReplaceableEvent(event.kind)
         const key = isReplaceable ? getReplaceableCoordinateFromEvent(event) : event.id
