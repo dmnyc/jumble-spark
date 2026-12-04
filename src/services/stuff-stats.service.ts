@@ -9,7 +9,7 @@ import {
   isReplaceableEvent
 } from '@/lib/event'
 import { getZapInfoFromEvent } from '@/lib/event-metadata'
-import { getDefaultRelayUrls, mergeRelayUrls } from '@/lib/relay'
+import { getInteractionRelayUrls } from '@/lib/relay'
 import { getEmojiInfosFromEmojiTags, tagNameEquals } from '@/lib/tag'
 import client from '@/services/client.service'
 import lightning from '@/services/lightning.service'
@@ -43,6 +43,7 @@ export type TStuffStats = {
 class StuffStatsService {
   static instance: StuffStatsService
   private stuffStatsMap = new BoundedMap<string, Partial<TStuffStats>>({ maxSize: 2_000 })
+  private fetchedRelaysMap = new BoundedMap<string, Set<string>>({ maxSize: 2_000 })
   private stuffStatsSubscribers = new Map<string, Set<() => void>>()
 
   constructor() {
@@ -59,10 +60,7 @@ class StuffStatsService {
         : { event: stuff, externalContent: undefined }
     const key = event ? getEventKey(event) : externalContent
     const oldStats = this.stuffStatsMap.get(key)
-    let since: number | undefined
-    if (oldStats?.updatedAt) {
-      since = oldStats.updatedAt
-    }
+    const since = oldStats?.updatedAt
     const authorPubkey = event ? getEventAuthorPubkey(event) : undefined
     const [relayList, authorProfile] = authorPubkey
       ? await Promise.all([client.fetchRelayList(authorPubkey), client.fetchProfile(authorPubkey)])
@@ -168,29 +166,49 @@ class StuffStatsService {
       }
     }
 
-    if (since) {
-      filters.forEach((filter) => {
-        filter.since = since
-      })
-    }
-
     const seenOnRelayUrls = event ? client.getSeenEventRelayUrls(event.id) : []
-    const baseRelays = mergeRelayUrls(5, relayList?.read ?? [], getDefaultRelayUrls())
-    const relays =
-      event && isProtectedEvent(event)
-        ? mergeRelayUrls(baseRelays, seenOnRelayUrls)
-        : mergeRelayUrls(5, baseRelays, seenOnRelayUrls)
-
-    const events: Event[] = []
-    await client.fetchEvents(relays, filters, {
-      onevent: (evt) => {
-        this.updateStuffStatsByEvents([evt])
-        events.push(evt)
-      }
+    const relays = getInteractionRelayUrls({
+      authorReadRelays: relayList?.read,
+      seenOnRelays: seenOnRelayUrls,
+      isProtected: !!(event && isProtectedEvent(event))
     })
+
+    const fetchStartedAt = dayjs().unix()
+    const fetchedRelaySet = this.fetchedRelaysMap.get(key)
+    const previousRelays =
+      since && fetchedRelaySet ? relays.filter((url) => fetchedRelaySet.has(url)) : []
+    const newRelays =
+      since && fetchedRelaySet ? relays.filter((url) => !fetchedRelaySet.has(url)) : relays
+
+    const requests: Promise<Event[]>[] = []
+    if (newRelays.length > 0) {
+      requests.push(
+        client.fetchEvents(newRelays, filters, {
+          onevent: (evt) => {
+            this.updateStuffStatsByEvents([evt])
+          }
+        })
+      )
+    }
+    if (previousRelays.length > 0 && since) {
+      const incrementalFilters = filters.map((filter) => ({ ...filter, since }))
+      requests.push(
+        client.fetchEvents(previousRelays, incrementalFilters, {
+          onevent: (evt) => {
+            this.updateStuffStatsByEvents([evt])
+          }
+        })
+      )
+    }
+    await Promise.all(requests)
+
+    const updatedFetchedRelaySet = new Set(this.fetchedRelaysMap.get(key))
+    relays.forEach((url) => updatedFetchedRelaySet.add(url))
+    this.fetchedRelaysMap.set(key, updatedFetchedRelaySet)
+    const currentStats = this.stuffStatsMap.get(key) ?? {}
     this.stuffStatsMap.set(key, {
-      ...(this.stuffStatsMap.get(key) ?? {}),
-      updatedAt: dayjs().unix()
+      ...currentStats,
+      updatedAt: Math.max(currentStats.updatedAt ?? 0, fetchStartedAt)
     })
     return this.stuffStatsMap.get(key) ?? {}
   }

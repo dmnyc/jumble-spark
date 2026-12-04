@@ -1,5 +1,10 @@
 import storage from '@/services/local-storage.service'
 import { TRelayInfo } from '@/types'
+import { normalizeUrl } from './url'
+
+const MAX_INTERACTION_AUTHOR_READ_RELAYS = 5
+const MAX_INTERACTION_SEEN_ON_RELAYS = 3
+const MAX_INTERACTION_RELAYS = 8
 
 const RELAY_DISCONNECT_REASONS = new Set([
   'closed by caller',
@@ -30,8 +35,48 @@ export function mergeRelayUrls(
     typeof limitOrRelayGroup === 'number'
       ? remainingRelayGroups
       : [limitOrRelayGroup, ...remainingRelayGroups]
-  const merged = Array.from(new Set(relayGroups.flat()))
+  const merged = Array.from(
+    new Set(
+      relayGroups
+        .flat()
+        .filter(Boolean)
+        .map((url) => normalizeUrl(url))
+        .filter(Boolean)
+    )
+  )
   return limit === undefined ? merged : merged.slice(0, limit)
+}
+
+export function getInteractionRelayUrls({
+  authorReadRelays = [],
+  seenOnRelays = [],
+  defaultRelays = getDefaultRelayUrls(),
+  extraRelays = [],
+  isProtected = false
+}: {
+  authorReadRelays?: string[]
+  seenOnRelays?: string[]
+  defaultRelays?: string[]
+  extraRelays?: string[]
+  isProtected?: boolean
+} = {}) {
+  const cappedAuthorReadRelays = mergeRelayUrls(
+    MAX_INTERACTION_AUTHOR_READ_RELAYS,
+    authorReadRelays
+  )
+
+  if (isProtected) {
+    return mergeRelayUrls(seenOnRelays, cappedAuthorReadRelays, defaultRelays, extraRelays)
+  }
+
+  const cappedSeenOnRelays = mergeRelayUrls(MAX_INTERACTION_SEEN_ON_RELAYS, seenOnRelays)
+  const relays = mergeRelayUrls(
+    MAX_INTERACTION_RELAYS,
+    cappedAuthorReadRelays,
+    cappedSeenOnRelays,
+    defaultRelays
+  )
+  return mergeRelayUrls(relays, extraRelays)
 }
 
 export function checkAlgoRelay(relayInfo: TRelayInfo | undefined) {

@@ -25,7 +25,8 @@ vi.mock('@/services/lightning.service', () => ({
 }))
 
 vi.mock('@/lib/relay', () => ({
-  getDefaultRelayUrls: () => []
+  getDefaultRelayUrls: () => [],
+  getInteractionRelayUrls: () => []
 }))
 
 function makeReply(id: string, parentId: string, rootId: string): NostrEvent {
