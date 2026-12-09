@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SmartPool } from './smart-pool'
+import { RELAY_UNAVAILABLE_COOLDOWN_MS, SmartPool } from './smart-pool'
 
 const RELAY_URL = 'wss://relay.example.com'
 
@@ -427,6 +427,51 @@ describe('SmartPool request-driven relay lifecycle', () => {
     await first
     expect(FakeWebSocket.instances).toHaveLength(2)
     sub.close()
+  })
+
+  it('marks a relay unavailable after exhausting connection retries and expires after cooldown', async () => {
+    const pool = createPool()
+    FakeWebSocket.connectionFailuresRemaining = 3
+
+    pool.getRelay(RELAY_URL).subscribe([{ kinds: [1] }], { onevent: vi.fn() })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flushPromises()
+
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(RELAY_UNAVAILABLE_COOLDOWN_MS - 1)
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(false)
+  })
+
+  it('clears unavailable cooldown on successful connection, checkRelays, and coming back online', async () => {
+    const pool = createPool()
+    pool.markRelayUnavailable(RELAY_URL)
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(true)
+
+    // Connecting clears cooldown for that relay
+    const sub = pool.getRelay(RELAY_URL).subscribe([{ kinds: [1] }], { onevent: vi.fn() })
+    await waitForReq(FakeWebSocket.instances[0])
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(false)
+    sub.close()
+
+    // checkRelays clears cooldowns
+    pool.markRelayUnavailable(RELAY_URL)
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(true)
+    await pool.checkRelays()
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(false)
+
+    // Going offline and back online clears cooldowns, and marking while offline is ignored
+    pool.markRelayUnavailable(RELAY_URL)
+    pool.setNetworkOnline(false)
+    pool.markRelayUnavailable('wss://other.example.com')
+    expect(pool.isRelayUnavailable('wss://other.example.com')).toBe(false)
+    pool.setNetworkOnline(true)
+    expect(pool.isRelayUnavailable(RELAY_URL)).toBe(false)
   })
 })
 

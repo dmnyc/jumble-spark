@@ -694,6 +694,7 @@ class DmService {
       return
     }
 
+    const INITIAL_BATCH_LIMIT = 100
     const BATCH_LIMIT = 1000
 
     // Forward sync: fetch new messages since last sync
@@ -712,6 +713,7 @@ class DmService {
         _since = events[0].created_at + 1
 
         await this.processGiftWrapBatch(accountPubkey, encryptionKeypair, events)
+        this.emitDataChanged()
       }
     }
 
@@ -720,10 +722,11 @@ class DmService {
     if (backwardCursor === 0) return // all history already fetched
 
     while (true) {
+      const isInitialPage = !backwardCursor
       const filter: Filter = {
         kinds: [ExtendedKind.GIFT_WRAP],
         '#p': [accountPubkey],
-        limit: BATCH_LIMIT
+        limit: isInitialPage ? INITIAL_BATCH_LIMIT : BATCH_LIMIT
       }
       if (backwardCursor && backwardCursor > 0) {
         filter.until = backwardCursor
@@ -754,23 +757,89 @@ class DmService {
     encryptionKeypair: TEncryptionKeypair,
     events: Event[]
   ) {
-    const messages: TDmMessage[] = []
-    const encryptionPubkeyMap = new Map<string, string>()
+    const UNWRAP_YIELD_CHUNK = 40
+    const SAVE_CHUNK = 50
+    const unwrappedItems: { giftWrap: Event; unwrapped: TUnwrappedMessage }[] = []
     let unwrapFailCount = 0
-    let parseFailCount = 0
 
-    for (const giftWrap of events) {
+    for (let i = 0; i < events.length; i++) {
+      const giftWrap = events[i]
       const unwrapped = this.tryUnwrap(giftWrap)
       if (!unwrapped) {
         unwrapFailCount++
-        continue
+      } else {
+        unwrappedItems.push({ giftWrap, unwrapped })
+      }
+      if ((i + 1) % UNWRAP_YIELD_CHUNK === 0 && i + 1 < events.length) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    }
+
+    // Deduplicate and parallelize canonical Kind 10044 lookups for legacy seals
+    // across the entire batch so each sender is queried at most once instead of
+    // sequentially per message.
+    const legacyPeerPubkeys = Array.from(
+      new Set(
+        unwrappedItems
+          .filter(
+            ({ unwrapped }) =>
+              !unwrapped.sealSignedByIdentity && unwrapped.rumor.pubkey !== accountPubkey
+          )
+          .map(({ unwrapped }) => unwrapped.rumor.pubkey)
+      )
+    )
+    const canonicalByPubkey = new Map<string, string | null>()
+    if (legacyPeerPubkeys.length > 0) {
+      const cachedResults = await Promise.all(
+        legacyPeerPubkeys.map(async (pubkey) => [
+          pubkey,
+          await this.getCanonicalEncryptionPubkey(pubkey)
+        ] as const)
+      )
+      for (const [pubkey, canonical] of cachedResults) {
+        canonicalByPubkey.set(pubkey, canonical)
       }
 
-      const verified = await this.determineVerification(
-        unwrapped,
-        accountPubkey,
-        encryptionKeypair.pubkey
+      const pubkeysNeedingRefresh = Array.from(
+        new Set(
+          unwrappedItems
+            .filter(({ unwrapped }) => {
+              if (unwrapped.sealSignedByIdentity || unwrapped.rumor.pubkey === accountPubkey) {
+                return false
+              }
+              const canonical = canonicalByPubkey.get(unwrapped.rumor.pubkey)
+              return !canonical || unwrapped.senderEncryptionPubkey !== canonical
+            })
+            .map(({ unwrapped }) => unwrapped.rumor.pubkey)
+        )
       )
+      if (pubkeysNeedingRefresh.length > 0) {
+        const refreshedResults = await Promise.all(
+          pubkeysNeedingRefresh.map(async (pubkey) => [
+            pubkey,
+            await this.getCanonicalEncryptionPubkey(pubkey, true)
+          ] as const)
+        )
+        for (const [pubkey, canonical] of refreshedResults) {
+          canonicalByPubkey.set(pubkey, canonical)
+        }
+      }
+    }
+
+    const messages: TDmMessage[] = []
+    const encryptionPubkeyMap = new Map<string, string>()
+    let parseFailCount = 0
+
+    for (const { giftWrap, unwrapped } of unwrappedItems) {
+      let verified: boolean
+      if (unwrapped.sealSignedByIdentity) {
+        verified = true
+      } else if (unwrapped.rumor.pubkey === accountPubkey) {
+        verified = unwrapped.senderEncryptionPubkey === encryptionKeypair.pubkey
+      } else {
+        const canonical = canonicalByPubkey.get(unwrapped.rumor.pubkey)
+        verified = !!canonical && unwrapped.senderEncryptionPubkey === canonical
+      }
 
       const message = this.createMessageFromUnwrapped(
         accountPubkey,
@@ -780,7 +849,6 @@ class DmService {
         verified
       )
       if (message) {
-        await this.saveMessage(message)
         messages.push(message)
 
         const fromMe = this.isFromMe(
@@ -796,6 +864,10 @@ class DmService {
       } else {
         parseFailCount++
       }
+    }
+
+    for (let i = 0; i < messages.length; i += SAVE_CHUNK) {
+      await Promise.all(messages.slice(i, i + SAVE_CHUNK).map((msg) => this.saveMessage(msg)))
     }
 
     const sentCount = messages.filter((m) => m.senderPubkey === accountPubkey).length

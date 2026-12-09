@@ -10,11 +10,16 @@ import {
 import { getProfileFromEvent, getRelayListFromEvent } from '@/lib/event-metadata'
 import { isElectron } from '@/lib/platform'
 import { formatPubkey, isValidPubkey, pubkeyToNpub, userIdToPubkey } from '@/lib/pubkey'
-import { filterOutBigRelays, getDefaultRelayUrls, getSearchRelayUrls } from '@/lib/relay'
+import {
+  filterOutBigRelays,
+  getDefaultRelayUrls,
+  getSearchRelayUrls,
+  mergeRelayUrls
+} from '@/lib/relay'
 import { SmartPool } from '@/lib/smart-pool'
 import { getPubkeysFromPTags, getServersFromServerTags, tagNameEquals } from '@/lib/tag'
 import { mergeTimelines } from '@/lib/timeline'
-import { subscribeRelays } from '@/lib/relay-subscription'
+import { RELAY_QUERY_EOSE_GRACE_TIMEOUT, subscribeRelays } from '@/lib/relay-subscription'
 import { isInsecureUrl, isLocalNetworkUrl, isWebsocketUrl, normalizeUrl } from '@/lib/url'
 import { isSafari } from '@/lib/utils'
 import { ISigner, TProfile, TPublishOptions, TRelayList, TSubRequestFilter } from '@/types'
@@ -50,6 +55,12 @@ const PROFILE_CACHE_MAX_SIZE = 5_000
 const SEEN_ON_CACHE_MAX_SIZE = 10_000
 const TIMELINE_CACHE_MAX_SIZE = 200
 const TIMELINE_MAX_REFS = 2_000
+const RELAY_TIMELINE_EOSE_GRACE_TIMEOUT = 1_500
+const MULTI_TIMELINE_FLUSH_COALESCE_MS = 100
+const TIMELINE_STREAM_COALESCE_MS = 150
+const BIG_RELAY_EVENT_BATCH_DELAY_MS = 50
+const MAX_OUTBOX_RELAYS = 25
+const MIN_CACHED_RELAY_LIST_RATIO = 0.5
 
 class ClientService extends EventTarget {
   static instance: ClientService
@@ -116,12 +127,14 @@ class ClientService extends EventTarget {
   })
   private eventDataLoader = new DataLoader<string, NEvent | undefined>(
     (ids) => Promise.all(ids.map((id) => this._fetchEvent(id))),
-    { cacheMap: this.eventCacheMap }
+    { cacheMap: this.eventCacheMap, batch: false }
   )
-  private fetchEventFromBigRelaysDataloader = new DataLoader<string, NEvent | undefined>(
-    this.fetchEventsFromBigRelays.bind(this),
-    { cache: false, batchScheduleFn: (callback) => setTimeout(callback, 50) }
-  )
+  private inFlightBigRelayEvents = new Map<string, Promise<NEvent | undefined>>()
+  private pendingBigRelayEventBatch = new Map<
+    string,
+    { promise: Promise<NEvent | undefined>; resolve: (event: NEvent | undefined) => void }
+  >()
+  private bigRelayEventBatchTimer?: ReturnType<typeof setTimeout>
 
   private userIndex = new FlexSearch.Index({
     tokenize: 'forward'
@@ -435,9 +448,57 @@ class ClientService extends EventTarget {
   ) {
     const newEventIdSet = new Set<string>()
     const requestCount = subRequests.length
-    const threshold = Math.floor(requestCount / 2)
     const timelines: NEvent[][] = new Array(requestCount).fill(0).map(() => [])
-    let eosedCount = 0
+    const eosedIndices = new Set<number>()
+    const limit = subRequests[0]?.filter.limit
+    let closed = false
+    let finalEosed = false
+    let hasEmitted = false
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearTimers = () => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer)
+        graceTimer = undefined
+      }
+    }
+
+    const emit = (eosed: boolean) => {
+      if (closed) return
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+      if (eosed) {
+        finalEosed = true
+        if (graceTimer !== undefined) {
+          clearTimeout(graceTimer)
+          graceTimer = undefined
+        }
+      }
+      hasEmitted = true
+      const events = mergeTimelines(timelines, limit)
+      onEvents(events, eosed)
+    }
+
+    const scheduleFlush = () => {
+      if (closed) return
+      if (!hasEmitted) {
+        emit(finalEosed)
+        return
+      }
+      if (flushTimer === undefined) {
+        flushTimer = setTimeout(() => {
+          flushTimer = undefined
+          emit(finalEosed)
+        }, MULTI_TIMELINE_FLUSH_COALESCE_MS)
+      }
+    }
 
     const subs = await Promise.all(
       subRequests.map(({ urls, filter }, i) => {
@@ -446,18 +507,41 @@ class ClientService extends EventTarget {
           filter,
           {
             onEvents: (_events, _eosed) => {
+              if (closed) return
+              timelines[i] = _events
               if (_eosed) {
-                eosedCount++
+                eosedIndices.add(i)
               }
 
-              timelines[i] = _events
-              if (eosedCount >= threshold) {
-                const events = mergeTimelines(timelines, filter.limit)
-                onEvents(events, eosedCount >= requestCount)
+              if (requestCount === 1) {
+                onEvents(_events, _eosed)
+                return
+              }
+
+              if (eosedIndices.size >= requestCount) {
+                emit(true)
+                return
+              }
+
+              const hasEvents = _events.length > 0 || timelines.some((t) => t.length > 0)
+              if (
+                !finalEosed &&
+                graceTimer === undefined &&
+                eosedIndices.size > 0 &&
+                (hasEvents || eosedIndices.size >= Math.ceil(requestCount / 4))
+              ) {
+                graceTimer = setTimeout(() => {
+                  graceTimer = undefined
+                  emit(true)
+                }, RELAY_TIMELINE_EOSE_GRACE_TIMEOUT)
+              }
+
+              if (hasEvents || finalEosed) {
+                scheduleFlush()
               }
             },
             onNew: (evt) => {
-              if (newEventIdSet.has(evt.id)) return
+              if (closed || newEventIdSet.has(evt.id)) return
               newEventIdSet.add(evt.id)
               onNew(evt)
             },
@@ -476,6 +560,8 @@ class ClientService extends EventTarget {
 
     return {
       closer: () => {
+        closed = true
+        clearTimers()
         onEvents = () => {}
         onNew = () => {}
         subs.forEach((sub) => {
@@ -493,9 +579,51 @@ class ClientService extends EventTarget {
     if (!Array.isArray(timeline)) {
       return this._loadMoreTimeline(key, until, limit)
     }
-    const timelines = await Promise.all(
-      timeline.map((key) => this._loadMoreTimeline(key, until, limit))
-    )
+
+    let targetKeys = timeline
+    if (timeline.length > 1 && this.pool.isRelayUnavailable) {
+      const availableKeys = timeline.filter((subKey) => {
+        const subTimeline = this.timelines.get(subKey)
+        if (!subTimeline || Array.isArray(subTimeline) || subTimeline.urls.length === 0) {
+          return true
+        }
+        return subTimeline.urls.some((url) => !this.pool.isRelayUnavailable!(url))
+      })
+      if (availableKeys.length > 0) {
+        targetKeys = availableKeys
+      }
+    }
+
+    const controller = new AbortController()
+    let settledCount = 0
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    const minSettledForGrace = Math.ceil(targetKeys.length / 4)
+
+    let timelines: NEvent[][]
+    try {
+      timelines = await Promise.all(
+        targetKeys.map(async (subKey) => {
+          const result = await this._loadMoreTimeline(subKey, until, limit, controller.signal)
+          settledCount++
+          if (
+            targetKeys.length > 1 &&
+            graceTimer === undefined &&
+            settledCount < targetKeys.length &&
+            (result.length > 0 || settledCount >= minSettledForGrace)
+          ) {
+            graceTimer = setTimeout(() => {
+              graceTimer = undefined
+              controller.abort()
+            }, RELAY_QUERY_EOSE_GRACE_TIMEOUT)
+          }
+          return result
+        })
+      )
+    } finally {
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer)
+      }
+    }
 
     const eventIdSet = new Set<string>()
     const events: NEvent[] = []
@@ -517,13 +645,15 @@ class ClientService extends EventTarget {
       oneose,
       onclose,
       startLogin,
-      onAllClose
+      onAllClose,
+      eoseGraceTimeout
     }: {
       onevent?: (evt: NEvent) => void
       oneose?: (eosed: boolean) => void
       onclose?: (url: string, reason: string) => void
       startLogin?: () => void
       onAllClose?: (reasons: string[]) => void
+      eoseGraceTimeout?: number
     }
   ) {
     const relays = Array.from(new Set(urls))
@@ -547,6 +677,7 @@ class ClientService extends EventTarget {
       onclose,
       onAllClose,
       startLogin,
+      eoseGraceTimeout,
       getAuthenticator: () => {
         if (!that.signer) return undefined
         return async (relay) => {
@@ -627,13 +758,39 @@ class ClientService extends EventTarget {
     const that = this
     let events: NEvent[] = []
     let eosedAt: number | null = null
+    let previewFlushTimer: ReturnType<typeof setTimeout> | undefined
+    const clearPreviewFlushTimer = () => {
+      if (previewFlushTimer !== undefined) {
+        clearTimeout(previewFlushTimer)
+        previewFlushTimer = undefined
+      }
+    }
+    const schedulePreviewFlush = () => {
+      if (previewFlushTimer !== undefined || eosedAt) return
+      previewFlushTimer = setTimeout(() => {
+        previewFlushTimer = undefined
+        if (eosedAt || events.length === 0) return
+        if (!needSort) {
+          onEvents([...events], false)
+          return
+        }
+        const preview = [...events]
+          .sort((a, b) => compareEvents(b, a))
+          .concat(cachedEvents)
+          .slice(0, filter.limit)
+        onEvents(preview, false)
+      }, TIMELINE_STREAM_COALESCE_MS)
+    }
+
     const subCloser = this.subscribe(relays, since ? { ...filter, since } : filter, {
       startLogin,
       onevent: (evt: NEvent) => {
         that.addEventToCache(evt)
-        // not eosed yet, push to events
+        // not eosed yet, push to events and emit a coalesced preview
         if (!eosedAt) {
-          return events.push(evt)
+          events.push(evt)
+          schedulePreviewFlush()
+          return
         }
         // new event
         if (evt.created_at > eosedAt) {
@@ -670,6 +827,7 @@ class ClientService extends EventTarget {
         }
       },
       oneose: (eosed) => {
+        clearPreviewFlushTimer()
         if (eosed && !eosedAt) {
           eosedAt = dayjs().unix()
         }
@@ -715,12 +873,14 @@ class ClientService extends EventTarget {
           onEvents([...events.concat(cachedEvents).slice(0, filter.limit)], true)
         }
       },
-      onclose: onClose
+      onclose: onClose,
+      eoseGraceTimeout: RELAY_QUERY_EOSE_GRACE_TIMEOUT
     })
 
     return {
       timelineKey: key,
       closer: () => {
+        clearPreviewFlushTimer()
         onEvents = () => {}
         onNew = () => {}
         subCloser.close()
@@ -728,7 +888,12 @@ class ClientService extends EventTarget {
     }
   }
 
-  private async _loadMoreTimeline(key: string, until: number, limit: number) {
+  private async _loadMoreTimeline(
+    key: string,
+    until: number,
+    limit: number,
+    signal?: AbortSignal
+  ) {
     const timeline = this.timelines.get(key)
     if (!timeline || Array.isArray(timeline)) return []
 
@@ -748,7 +913,7 @@ class ClientService extends EventTarget {
 
     until = cachedEvents.length ? cachedEvents[cachedEvents.length - 1].created_at - 1 : until
     limit = limit - cachedEvents.length
-    let events = await this.query(urls, { ...filter, until, limit })
+    let events = await this.query(urls, { ...filter, until, limit }, undefined, signal)
     events.forEach((evt) => {
       this.addEventToCache(evt)
     })
@@ -815,33 +980,49 @@ class ClientService extends EventTarget {
     return await new Promise<NEvent[]>((resolve) => {
       const events: NEvent[] = []
       let settled = false
+      let initialized = false
+      let shouldClose = false
+      let closed = false
       const finish = () => {
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', handleAbort)
         resolve(events)
       }
-      const handleAbort = () => {
+      const closeSub = () => {
+        if (closed) return
+        if (!initialized) {
+          shouldClose = true
+          return
+        }
+        closed = true
         sub.close()
+      }
+      const handleAbort = () => {
+        closeSub()
         finish()
       }
       const sub = this.subscribe(urls, filter, {
         onevent(evt) {
           if (settled || signal?.aborted) return
-          onevent?.(evt)
           events.push(evt)
+          onevent?.(evt)
         },
         oneose: (eosed) => {
           if (eosed) {
-            sub.close()
+            closeSub()
             finish()
           }
         },
         onAllClose: () => {
           finish()
-        }
+        },
+        eoseGraceTimeout: RELAY_QUERY_EOSE_GRACE_TIMEOUT
       })
-      if (!settled) {
+      initialized = true
+      if (shouldClose || signal?.aborted) {
+        handleAbort()
+      } else if (!settled) {
         signal?.addEventListener('abort', handleAbort, { once: true })
       }
     })
@@ -980,12 +1161,34 @@ class ClientService extends EventTarget {
   }
 
   private async fetchEventById(relayUrls: string[], id: string): Promise<NEvent | undefined> {
-    const event = await this.fetchEventFromBigRelaysDataloader.load(id)
-    if (event) {
-      return event
+    const nonBigRelays = filterOutBigRelays(relayUrls)
+    if (!nonBigRelays.length) {
+      return this.fetchEventFromBigRelays(id)
     }
 
-    return this.fetchEventFromRelays(filterOutBigRelays(relayUrls), { ids: [id], limit: 1 })
+    // Query default big relays and explicit relay hints concurrently; resolve as
+    // soon as either returns the immutable event.
+    return await new Promise<NEvent | undefined>((resolve) => {
+      let settled = false
+      let remaining = 2
+      const onCandidate = (event: NEvent | undefined) => {
+        if (settled) return
+        if (event) {
+          settled = true
+          resolve(event)
+          return
+        }
+        remaining--
+        if (remaining === 0) {
+          settled = true
+          resolve(undefined)
+        }
+      }
+      this.fetchEventFromBigRelays(id).then(onCandidate, () => onCandidate(undefined))
+      this.fetchEventFromRelays(nonBigRelays, { ids: [id], limit: 1 }).then(onCandidate, () =>
+        onCandidate(undefined)
+      )
+    })
   }
 
   private async _fetchEvent(id: string): Promise<NEvent | undefined> {
@@ -1049,21 +1252,86 @@ class ClientService extends EventTarget {
   private async fetchEventFromRelays(relayUrls: string[], filter: Filter) {
     if (!relayUrls.length) return
 
+    if (filter.ids?.length === 1) {
+      const targetId = filter.ids[0]
+      const controller = new AbortController()
+      let matched: NEvent | undefined
+      const events = await this.query(
+        relayUrls,
+        filter,
+        (evt) => {
+          if (evt.id === targetId && !matched) {
+            matched = evt
+            controller.abort()
+          }
+        },
+        controller.signal
+      )
+      return matched ?? events.find((evt) => evt.id === targetId) ?? events[0]
+    }
+
     const events = await this.query(relayUrls, filter)
     return events.sort((a, b) => b.created_at - a.created_at)[0]
   }
 
-  private async fetchEventsFromBigRelays(ids: readonly string[]) {
-    const events = await this.query(getDefaultRelayUrls(), {
-      ids: Array.from(new Set(ids)),
-      limit: ids.length
+  private fetchEventFromBigRelays(id: string): Promise<NEvent | undefined> {
+    const existing = this.inFlightBigRelayEvents.get(id)
+    if (existing) return existing
+
+    let resolveEntry!: (event: NEvent | undefined) => void
+    const promise = new Promise<NEvent | undefined>((resolve) => {
+      resolveEntry = resolve
     })
-    const eventsMap = new Map<string, NEvent>()
-    for (const event of events) {
-      eventsMap.set(event.id, event)
+    const tracked = promise.finally(() => {
+      if (this.inFlightBigRelayEvents.get(id) === tracked) {
+        this.inFlightBigRelayEvents.delete(id)
+      }
+    })
+    this.inFlightBigRelayEvents.set(id, tracked)
+    this.pendingBigRelayEventBatch.set(id, { promise: tracked, resolve: resolveEntry })
+
+    if (this.bigRelayEventBatchTimer === undefined) {
+      this.bigRelayEventBatchTimer = setTimeout(() => {
+        this.bigRelayEventBatchTimer = undefined
+        this.flushBigRelayEventBatch()
+      }, BIG_RELAY_EVENT_BATCH_DELAY_MS)
     }
 
-    return ids.map((id) => eventsMap.get(id))
+    return tracked
+  }
+
+  private flushBigRelayEventBatch() {
+    if (this.pendingBigRelayEventBatch.size === 0) return
+
+    const batch = this.pendingBigRelayEventBatch
+    this.pendingBigRelayEventBatch = new Map()
+    const ids = Array.from(batch.keys())
+    const controller = new AbortController()
+
+    void this.query(
+      getDefaultRelayUrls(),
+      {
+        ids,
+        limit: ids.length
+      },
+      (evt) => {
+        const entry = batch.get(evt.id)
+        if (!entry) return
+        batch.delete(evt.id)
+        entry.resolve(evt)
+        if (batch.size === 0) {
+          controller.abort()
+        }
+      },
+      controller.signal
+    )
+      .catch(() => [])
+      .finally(() => {
+        for (const entry of batch.values()) {
+          entry.resolve(undefined)
+        }
+        batch.clear()
+      })
   }
 
   /** =========== Following favorite relays =========== */
@@ -1356,17 +1624,24 @@ class ClientService extends EventTarget {
       })
     )
 
-    return params.map(({ pubkey, kind }) => {
+    const itemsByKind = new Map<number, { pubkey: string; event: NEvent | null }[]>()
+    const results = params.map(({ pubkey, kind }) => {
       const key = `${pubkey}:${kind}`
-      const event = eventsMap.get(key)
-      if (event) {
-        indexedDb.putReplaceableEvent(event)
-        return event
-      } else {
-        indexedDb.putNullReplaceableEvent(pubkey, kind)
-        return null
+      const event = eventsMap.get(key) ?? null
+      let items = itemsByKind.get(kind)
+      if (!items) {
+        items = []
+        itemsByKind.set(kind, items)
       }
+      items.push({ pubkey, event })
+      return event
     })
+
+    for (const [kind, items] of itemsByKind.entries()) {
+      void indexedDb.putManyReplaceableEvents(kind, items).catch(() => {})
+    }
+
+    return results
   }
 
   private async fetchReplaceableEventsFromBigRelays(pubkeys: string[], kind: number) {
@@ -1633,22 +1908,27 @@ class ClientService extends EventTarget {
 
   // ================= Utils =================
 
-  async generateSubRequestsForPubkeys(pubkeys: string[], myPubkey?: string | null) {
-    // If many websocket connections are initiated simultaneously, it will be
-    // very slow on Safari (for unknown reason)
-    if (isSafari()) {
-      let urls = getDefaultRelayUrls()
-      if (myPubkey) {
-        const relayList = await this.fetchRelayList(myPubkey)
-        urls = relayList.read.concat(getDefaultRelayUrls()).slice(0, 5)
+  private getBootstrapRelayUrls(myReadRelays?: string[]) {
+    const merged = mergeRelayUrls(myReadRelays ?? [], getDefaultRelayUrls())
+    if (this.pool.isRelayUnavailable) {
+      const available = merged.filter((url) => !this.pool.isRelayUnavailable!(url))
+      if (available.length > 0) {
+        return available.slice(0, 4)
       }
-      return [{ urls, filter: { authors: pubkeys } }]
     }
+    return merged.slice(0, 4)
+  }
 
-    const relayLists = await this.fetchRelayLists(pubkeys)
+  private buildSubRequestsFromRelayLists(pubkeys: string[], relayLists: TRelayList[]) {
     const group: Record<string, Set<string>> = {}
     relayLists.forEach((relayList, index) => {
-      relayList.write.slice(0, 4).forEach((url) => {
+      const availableWriteRelays = this.pool.isRelayUnavailable
+        ? relayList.write.filter((url) => !this.pool.isRelayUnavailable!(url))
+        : relayList.write
+      const selectedWriteRelays = (
+        availableWriteRelays.length > 0 ? availableWriteRelays : relayList.write
+      ).slice(0, 4)
+      selectedWriteRelays.forEach((url) => {
         if (!group[url]) {
           group[url] = new Set()
         }
@@ -1658,26 +1938,129 @@ class ClientService extends EventTarget {
 
     const relayCount = Object.keys(group).length
     const coveredCount = new Map<string, number>()
+    const keptEntries: [string, Set<string>][] = []
     Object.entries(group)
       .sort(([, a], [, b]) => b.size - a.size)
-      .forEach(([url, pubkeys]) => {
+      .forEach(([url, authors]) => {
         if (
           relayCount > 10 &&
-          pubkeys.size < 10 &&
-          Array.from(pubkeys).every((pubkey) => (coveredCount.get(pubkey) ?? 0) >= 2)
+          authors.size < 10 &&
+          Array.from(authors).every((pubkey) => (coveredCount.get(pubkey) ?? 0) >= 2)
         ) {
-          delete group[url]
-        } else {
-          pubkeys.forEach((pubkey) => {
-            coveredCount.set(pubkey, (coveredCount.get(pubkey) ?? 0) + 1)
-          })
+          return
         }
+        authors.forEach((pubkey) => {
+          coveredCount.set(pubkey, (coveredCount.get(pubkey) ?? 0) + 1)
+        })
+        keptEntries.push([url, authors])
       })
 
-    return Object.entries(group).map(([url, authors]) => ({
+    return keptEntries.slice(0, MAX_OUTBOX_RELAYS).map(([url, authors]) => ({
       urls: [url],
       filter: { authors: Array.from(authors) }
     }))
+  }
+
+  async generateCachedSubRequestsForPubkeys(
+    pubkeys: string[],
+    myPubkey?: string | null,
+    myReadRelays?: string[]
+  ): Promise<{
+    subRequests: { urls: string[]; filter: { authors: string[] } }[]
+    isBootstrap: boolean
+  }> {
+    if (isSafari()) {
+      let readRelays = myReadRelays
+      if (!readRelays?.length && myPubkey) {
+        const cachedOwnRelayList = await indexedDb.getReplaceableEvent(myPubkey, kinds.RelayList)
+        if (cachedOwnRelayList) {
+          readRelays = getRelayListFromEvent(
+            cachedOwnRelayList,
+            storage.getFilterOutOnionRelays()
+          ).read
+        }
+      }
+      return {
+        subRequests: [
+          {
+            urls: this.getBootstrapRelayUrls(readRelays),
+            filter: { authors: pubkeys }
+          }
+        ],
+        isBootstrap: false
+      }
+    }
+
+    const cachedEvents = await indexedDb.getManyReplaceableEvents(pubkeys, kinds.RelayList)
+    let cachedCount = 0
+    for (const evt of cachedEvents) {
+      if (evt !== undefined) cachedCount++
+    }
+
+    const cachedRatio = pubkeys.length > 0 ? cachedCount / pubkeys.length : 1
+    if (cachedRatio < MIN_CACHED_RELAY_LIST_RATIO) {
+      let readRelays = myReadRelays
+      if (!readRelays?.length && myPubkey) {
+        const myIndex = pubkeys.indexOf(myPubkey)
+        const cachedOwnRelayList =
+          myIndex >= 0
+            ? cachedEvents[myIndex]
+            : await indexedDb.getReplaceableEvent(myPubkey, kinds.RelayList)
+        if (cachedOwnRelayList) {
+          readRelays = getRelayListFromEvent(
+            cachedOwnRelayList,
+            storage.getFilterOutOnionRelays()
+          ).read
+        }
+      }
+      return {
+        subRequests: [
+          {
+            urls: this.getBootstrapRelayUrls(readRelays),
+            filter: { authors: pubkeys }
+          }
+        ],
+        isBootstrap: true
+      }
+    }
+
+    const filterOutOnion = storage.getFilterOutOnionRelays()
+    const defaultRelays = getDefaultRelayUrls()
+    const relayLists = cachedEvents.map((event) => {
+      if (event) {
+        return getRelayListFromEvent(event, filterOutOnion)
+      }
+      return {
+        write: defaultRelays,
+        read: defaultRelays,
+        originalRelays: []
+      }
+    })
+
+    setTimeout(() => {
+      void this.fetchRelayLists(pubkeys).catch(() => {})
+    }, 2_000)
+
+    return {
+      subRequests: this.buildSubRequestsFromRelayLists(pubkeys, relayLists),
+      isBootstrap: false
+    }
+  }
+
+  async generateSubRequestsForPubkeys(pubkeys: string[], myPubkey?: string | null) {
+    // If many websocket connections are initiated simultaneously, it will be
+    // very slow on Safari (for unknown reason)
+    if (isSafari()) {
+      let urls = getDefaultRelayUrls()
+      if (myPubkey) {
+        const relayList = await this.fetchRelayList(myPubkey)
+        urls = this.getBootstrapRelayUrls(relayList.read)
+      }
+      return [{ urls, filter: { authors: pubkeys } }]
+    }
+
+    const relayLists = await this.fetchRelayLists(pubkeys)
+    return this.buildSubRequestsFromRelayLists(pubkeys, relayLists)
   }
 }
 

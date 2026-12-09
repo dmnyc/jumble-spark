@@ -359,6 +359,49 @@ class IndexedDbService {
     })
   }
 
+  async putManyReplaceableEvents(
+    kind: number,
+    items: { pubkey: string; event: Event | null }[]
+  ): Promise<void> {
+    if (items.length === 0) return
+    const storeName = this.getStoreNameByKind(kind)
+    if (!storeName) {
+      return Promise.reject('store name not found')
+    }
+    await this.initPromise
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        return reject('database not initialized')
+      }
+      const transaction = this.db.transaction(storeName, 'readwrite')
+      const store = transaction.objectStore(storeName)
+
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = (event) => reject(event)
+      transaction.onabort = (event) => reject(event)
+
+      for (const { pubkey, event } of items) {
+        const key = event
+          ? this.getReplaceableEventKeyFromEvent(event)
+          : this.getReplaceableEventKey(pubkey)
+        const getRequest = store.get(key)
+        getRequest.onsuccess = () => {
+          const oldValue = getRequest.result as TValue<Event | null> | undefined
+          if (!event) {
+            if (!oldValue) {
+              store.put(this.formatValue(key, null))
+            }
+            return
+          }
+          if (oldValue?.value && oldValue.value.created_at >= event.created_at) {
+            return
+          }
+          store.put(this.formatValue(key, event))
+        }
+      }
+    })
+  }
+
   async getReplaceableEventByCoordinate(coordinate: string): Promise<Event | undefined | null> {
     const [kind, pubkey, ...rest] = coordinate.split(':')
     const d = rest.length > 0 ? rest.join(':') : undefined
@@ -489,7 +532,7 @@ class IndexedDbService {
     }
 
     return new Promise<void>((resolve, reject) => {
-      const transaction = this.db!.transaction(StoreNames.PROFILE_EVENTS, 'readwrite')
+      const transaction = this.db!.transaction(StoreNames.PROFILE_EVENTS, 'readonly')
       const store = transaction.objectStore(StoreNames.PROFILE_EVENTS)
       const request = store.openCursor()
       request.onsuccess = (event) => {
@@ -643,12 +686,26 @@ class IndexedDbService {
       const index = store.index('createdAtIndex')
       const request = index.openCursor(null, 'prev')
 
+      const authorSet = filter.authors?.length ? new Set(filter.authors) : null
+      const kindSet = filter.kinds?.length ? new Set(filter.kinds) : null
+      const remainingFilter: Filter = { ...filter }
+      if (authorSet) delete remainingFilter.authors
+      if (kindSet) delete remainingFilter.kinds
+      const hasRemainingFilter = Object.keys(remainingFilter).length > 0
+      const MAX_SCAN_COUNT = 3_000
+
       const results: { event: Event; relays: string[] }[] = []
+      let scanned = 0
       request.onsuccess = (event) => {
         const cursor = (event.target as IDBRequest).result
-        if (cursor && (!limit || results.length < limit)) {
+        if (cursor && scanned < MAX_SCAN_COUNT && (!limit || results.length < limit)) {
+          scanned++
           const item = cursor.value as { event: Event; relays: string[] }
-          if (matchFilter(filter, item.event)) {
+          if (
+            (!authorSet || authorSet.has(item.event.pubkey)) &&
+            (!kindSet || kindSet.has(item.event.kind)) &&
+            (!hasRemainingFilter || matchFilter(remainingFilter, item.event))
+          ) {
             results.push(item)
           }
           cursor.continue()

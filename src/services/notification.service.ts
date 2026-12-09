@@ -158,11 +158,13 @@ class NotificationService {
       limit: SUBSCRIPTION_LIMIT
     }
 
+    let initialStoredEvents: NostrEvent[] = []
     try {
       const stored = (await client.getEventsFromIndexed(filter)).filter(
         (evt) => getEventAuthorPubkey(evt) !== pubkey
       )
       if (this.currentPubkey === pubkey && stored.length > 0) {
+        initialStoredEvents = stored
         this.events = stored
         this.emitDataChanged()
       }
@@ -187,7 +189,7 @@ class NotificationService {
           if (this.currentPubkey !== pubkey) return
           const filteredEvents = events.filter((evt) => getEventAuthorPubkey(evt) !== pubkey)
           if (eosed) {
-            this.events = this.mergeWithStored(filteredEvents)
+            this.events = this.mergeWithStored(filteredEvents, initialStoredEvents)
             this.until =
               filteredEvents.length > 0
                 ? filteredEvents[filteredEvents.length - 1].created_at - 1
@@ -196,6 +198,12 @@ class NotificationService {
             threadService.addRepliesToThread(filteredEvents)
             stuffStatsService.updateStuffStatsByEvents(filteredEvents)
             this.emitLoadingChanged()
+            this.emitDataChanged()
+          } else if (filteredEvents.length > 0) {
+            this.events = this.mergeWithStored(filteredEvents, initialStoredEvents)
+            this.until = filteredEvents[filteredEvents.length - 1].created_at - 1
+            threadService.addRepliesToThread(filteredEvents)
+            stuffStatsService.updateStuffStatsByEvents(filteredEvents)
             this.emitDataChanged()
           }
         },
@@ -231,8 +239,10 @@ class NotificationService {
     this.emitNewEvent(event)
   }
 
-  private mergeWithStored(liveEvents: NostrEvent[]): NostrEvent[] {
-    const cachedFromInitialRead = this.events
+  private mergeWithStored(
+    liveEvents: NostrEvent[],
+    cachedFromInitialRead: NostrEvent[]
+  ): NostrEvent[] {
     if (cachedFromInitialRead.length === 0) return liveEvents
     if (liveEvents.length === 0) return cachedFromInitialRead
 

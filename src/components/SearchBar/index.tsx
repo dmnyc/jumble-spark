@@ -87,7 +87,7 @@ const SearchBar = forwardRef<
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedInput(input)
-    }, 500)
+    }, 250)
 
     return () => {
       clearTimeout(handler)

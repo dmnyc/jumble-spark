@@ -11,12 +11,15 @@ export type SmartPoolOptions = {
   websocketImplementation?: AbstractRelayConstructorOptions['websocketImplementation']
 }
 
+export const RELAY_UNAVAILABLE_COOLDOWN_MS = 60_000
+
 /** Registry and lifecycle coordinator for per-URL ManagedRelay instances. */
 export class SmartPool implements IRelayPool {
   trackRelays = true
 
   private relays = new Map<string, ManagedRelay>()
   private seenOn = new BoundedMap<string, Set<IRelay>>({ maxSize: 100_000 })
+  private unavailableUntil = new BoundedMap<string, number>({ maxSize: 1_000 })
   private healthCheckPromise?: Promise<void>
   private networkOnline = true
   private allowInsecure: boolean
@@ -48,6 +51,12 @@ export class SmartPool implements IRelayPool {
           // Do not let a pool that visits many relay URLs retain one wrapper
           // forever per URL. Seen-on entries remain independently bounded.
           if (this.relays.get(url) === managedRelay) this.relays.delete(url)
+        },
+        () => {
+          this.markRelayUnavailable(url)
+        },
+        () => {
+          this.unavailableUntil.delete(url)
         }
       )
       managedRelay.setNetworkOnline(this.networkOnline)
@@ -55,6 +64,23 @@ export class SmartPool implements IRelayPool {
       relay = managedRelay
     }
     return relay
+  }
+
+  markRelayUnavailable(relayUrl: string) {
+    if (!this.networkOnline) return
+    const url = normalizeUrl(relayUrl)
+    this.unavailableUntil.set(url, Date.now() + RELAY_UNAVAILABLE_COOLDOWN_MS)
+  }
+
+  isRelayUnavailable(relayUrl: string): boolean {
+    const url = normalizeUrl(relayUrl)
+    const until = this.unavailableUntil.get(url)
+    if (until === undefined) return false
+    if (until <= Date.now()) {
+      this.unavailableUntil.delete(url)
+      return false
+    }
+    return true
   }
 
   setAllowInsecure(allow: boolean) {
@@ -68,6 +94,7 @@ export class SmartPool implements IRelayPool {
   setNetworkOnline(online: boolean) {
     if (this.networkOnline === online) return
     this.networkOnline = online
+    if (online) this.unavailableUntil.clear()
     for (const relay of this.relays.values()) relay.setNetworkOnline(online)
   }
 
@@ -77,6 +104,7 @@ export class SmartPool implements IRelayPool {
     if (this.healthCheckPromise) return this.healthCheckPromise
     if (!this.networkOnline) return Promise.resolve()
 
+    this.unavailableUntil.clear()
     const check = Promise.allSettled(
       Array.from(this.relays.values(), (relay) => relay.checkHealth())
     ).then(() => undefined)

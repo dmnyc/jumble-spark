@@ -87,21 +87,26 @@ export default function NotificationList() {
     const recompute = async () => {
       const events = notificationService.getEvents()
       const seenIds = new Set<string>()
-      const passed: NostrEvent[] = []
+      const uniqueEvents: NostrEvent[] = []
       for (const evt of events) {
         if (seenIds.has(evt.id)) continue
         seenIds.add(evt.id)
-        let ok = cache.get(evt.id)
-        if (ok === undefined) {
-          ok = await filterFn(evt)
-          if (cancelled) return
+        uniqueEvents.push(evt)
+      }
+
+      const results = await Promise.all(
+        uniqueEvents.map(async (evt) => {
+          const cached = cache.get(evt.id)
+          if (cached !== undefined) return cached
+          const ok = await filterFn(evt)
           cache.set(evt.id, ok)
-        }
-        if (ok) passed.push(evt)
-      }
-      if (!cancelled) {
-        setFilteredEvents(passed)
-      }
+          return ok
+        })
+      )
+      if (cancelled) return
+
+      const passed = uniqueEvents.filter((_, index) => results[index])
+      setFilteredEvents(passed)
     }
 
     recompute()

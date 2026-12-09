@@ -2,6 +2,7 @@ import type { Filter, Event as NEvent } from 'nostr-tools'
 import type { IRelay, IRelayPool, TSubCloser } from '@/types/relay-pool'
 
 export const RELAY_SUBSCRIPTION_EOSE_TIMEOUT = 10_000
+export const RELAY_QUERY_EOSE_GRACE_TIMEOUT = 1_200
 
 type RelaySubscriptionHandlers = {
   onevent?: (event: NEvent) => void
@@ -12,12 +13,14 @@ type RelaySubscriptionHandlers = {
   receivedEvent?: (relay: IRelay, id: string) => void
   alreadyHaveEvent?: (id: string) => boolean
   getAuthenticator?: () => ((relay: IRelay) => Promise<void>) | undefined
+  eoseGraceTimeout?: number
 }
 
 type RelayState = {
   eosed: boolean
   closed: boolean
   hasAuthed: boolean
+  relay?: IRelay
   eoseTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -34,7 +37,14 @@ export function subscribeRelays(
   filters: Filter[],
   handlers: RelaySubscriptionHandlers
 ): TSubCloser {
-  const relays = Array.from(new Set(urls))
+  const uniqueRelays = Array.from(new Set(urls))
+  const relays =
+    uniqueRelays.length > 1 && pool.isRelayUnavailable
+      ? (() => {
+          const available = uniqueRelays.filter((url) => !pool.isRelayUnavailable!(url))
+          return available.length > 0 ? available : uniqueRelays
+        })()
+      : uniqueRelays
   const startedCount = relays.length
   const subPromises: Promise<TSubCloser>[] = []
   const states = new Map<string, RelayState>()
@@ -42,14 +52,50 @@ export function subscribeRelays(
   let eosedCount = 0
   let closedCount = 0
   let closedByCaller = false
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
 
-  const settleEose = (state: RelayState) => {
+  const clearGraceTimer = () => {
+    if (graceTimer !== undefined) {
+      clearTimeout(graceTimer)
+      graceTimer = undefined
+    }
+  }
+
+  const settleRemainingEose = () => {
+    clearGraceTimer()
+    if (closedByCaller || eosedCount >= startedCount) return
+    for (const [url, remainingState] of states.entries()) {
+      if (!remainingState.eosed) {
+        if (!remainingState.relay?.connected) {
+          pool.markRelayUnavailable?.(url)
+        }
+        remainingState.eosed = true
+        if (remainingState.eoseTimer) clearTimeout(remainingState.eoseTimer)
+        remainingState.eoseTimer = undefined
+        eosedCount++
+      }
+    }
+    handlers.oneose?.(true)
+  }
+
+  const settleEose = (state: RelayState, fromLiveRelay = false) => {
     if (closedByCaller || state.eosed) return
     state.eosed = true
     if (state.eoseTimer) clearTimeout(state.eoseTimer)
     state.eoseTimer = undefined
     eosedCount++
-    handlers.oneose?.(eosedCount >= startedCount)
+    const allEosed = eosedCount >= startedCount
+    if (allEosed) {
+      clearGraceTimer()
+    } else if (
+      fromLiveRelay &&
+      handlers.eoseGraceTimeout !== undefined &&
+      handlers.eoseGraceTimeout >= 0 &&
+      graceTimer === undefined
+    ) {
+      graceTimer = setTimeout(settleRemainingEose, handlers.eoseGraceTimeout)
+    }
+    handlers.oneose?.(allEosed)
   }
 
   const settleClose = (url: string, state: RelayState, reason: string) => {
@@ -58,13 +104,17 @@ export function subscribeRelays(
     closedCount++
     closeReasons.push(reason)
     handlers.onclose?.(url, reason)
-    if (closedCount >= startedCount) handlers.onAllClose?.(closeReasons)
+    if (closedCount >= startedCount) {
+      clearGraceTimer()
+      handlers.onAllClose?.(closeReasons)
+    }
   }
 
   const startSub = async (url: string, state: RelayState): Promise<TSubCloser> => {
     let relay: IRelay
     try {
       relay = await pool.ensureRelay(url)
+      state.relay = relay
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       settleEose(state)
@@ -79,7 +129,7 @@ export function subscribeRelays(
         receivedEvent: handlers.receivedEvent,
         alreadyHaveEvent: handlers.alreadyHaveEvent,
         onevent: handlers.onevent,
-        oneose: () => settleEose(state),
+        oneose: () => settleEose(state, relay.connected !== false),
         onclose: (reason: string) => {
           if (closedByCaller) return
 
@@ -139,6 +189,7 @@ export function subscribeRelays(
     close: (reason?: string) => {
       if (closedByCaller) return
       closedByCaller = true
+      clearGraceTimer()
       for (const state of states.values()) {
         if (state.eoseTimer) clearTimeout(state.eoseTimer)
         state.eoseTimer = undefined
