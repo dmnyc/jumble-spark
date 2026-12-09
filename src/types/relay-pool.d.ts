@@ -30,4 +30,6 @@ export interface IRelayPool {
   setTrustedInsecureRelayUrls(urls: string[]): void
   getSeenRelays(eventId: string): IRelay[]
   trackEventSeen(eventId: string, relay: IRelay): void
+  isRelayUnavailable?(url: string): boolean
+  markRelayUnavailable?(url: string): void
 }

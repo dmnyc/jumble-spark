@@ -93,13 +93,18 @@ class RelayInfoService {
   }
 
   private async fetchRelayNip11(url: string) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5_000)
     try {
       const res = await fetch(url.replace('ws://', 'http://').replace('wss://', 'https://'), {
-        headers: { Accept: 'application/nostr+json' }
+        headers: { Accept: 'application/nostr+json' },
+        signal: controller.signal
       })
-      return res.json() as Omit<TRelayInfo, 'url' | 'shortUrl'>
+      return (await res.json()) as Omit<TRelayInfo, 'url' | 'shortUrl'>
     } catch {
       return undefined
+    } finally {
+      clearTimeout(timer)
     }
   }
 }

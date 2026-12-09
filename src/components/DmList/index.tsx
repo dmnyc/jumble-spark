@@ -102,11 +102,18 @@ export default function DmList() {
       return
     }
 
+    const requestPubkeys = [
+      ...new Set(conversations.filter((c) => !c.hasReplied).map((c) => c.pubkey))
+    ]
+    if (requestPubkeys.length === 0) {
+      setTrustedPubkeys(new Set())
+      return
+    }
+
     let cancelled = false
     const checkTrust = async () => {
-      const pubkeys = [...new Set(conversations.map((c) => c.pubkey))]
       const results = await Promise.allSettled(
-        pubkeys.map(async (pubkey) => ({
+        requestPubkeys.map(async (pubkey) => ({
           pubkey,
           trusted: await meetsMinTrustScore(pubkey, trustScoreThreshold)
         }))

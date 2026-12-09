@@ -34,7 +34,9 @@ export class ManagedRelay implements IRelay {
     readonly url: string,
     private readonly createConnection: () => AbstractRelay,
     private readonly assertConnectionAllowed: () => void,
-    private readonly onIdle?: () => void
+    private readonly onIdle?: () => void,
+    private readonly onUnavailable?: () => void,
+    private readonly onConnected?: () => void
   ) {}
 
   publish(event: Parameters<IRelay['publish']>[0]): Promise<unknown> {
@@ -161,6 +163,7 @@ export class ManagedRelay implements IRelay {
 
         established = true
         this.connectionFailures = 0
+        this.onConnected?.()
         this.attachSubscriptions(nextRelay)
         return nextRelay
       } catch (error) {
@@ -286,6 +289,7 @@ export class ManagedRelay implements IRelay {
   }
 
   private failSubscriptions(reason: string) {
+    this.onUnavailable?.()
     const subscriptions = Array.from(this.subscriptions)
     for (const logical of subscriptions) {
       const physicalSub = logical.physicalSub

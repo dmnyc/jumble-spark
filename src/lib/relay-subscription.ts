@@ -20,6 +20,7 @@ type RelayState = {
   eosed: boolean
   closed: boolean
   hasAuthed: boolean
+  relay?: IRelay
   eoseTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -36,7 +37,14 @@ export function subscribeRelays(
   filters: Filter[],
   handlers: RelaySubscriptionHandlers
 ): TSubCloser {
-  const relays = Array.from(new Set(urls))
+  const uniqueRelays = Array.from(new Set(urls))
+  const relays =
+    uniqueRelays.length > 1 && pool.isRelayUnavailable
+      ? (() => {
+          const available = uniqueRelays.filter((url) => !pool.isRelayUnavailable!(url))
+          return available.length > 0 ? available : uniqueRelays
+        })()
+      : uniqueRelays
   const startedCount = relays.length
   const subPromises: Promise<TSubCloser>[] = []
   const states = new Map<string, RelayState>()
@@ -56,8 +64,11 @@ export function subscribeRelays(
   const settleRemainingEose = () => {
     clearGraceTimer()
     if (closedByCaller || eosedCount >= startedCount) return
-    for (const remainingState of states.values()) {
+    for (const [url, remainingState] of states.entries()) {
       if (!remainingState.eosed) {
+        if (!remainingState.relay?.connected) {
+          pool.markRelayUnavailable?.(url)
+        }
         remainingState.eosed = true
         if (remainingState.eoseTimer) clearTimeout(remainingState.eoseTimer)
         remainingState.eoseTimer = undefined
@@ -103,6 +114,7 @@ export function subscribeRelays(
     let relay: IRelay
     try {
       relay = await pool.ensureRelay(url)
+      state.relay = relay
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       settleEose(state)

@@ -23,6 +23,8 @@ export default function FollowingFeed() {
   useEffect(() => {
     if (initializedPubkeyRef.current === pubkey) return
 
+    let cancelled = false
+
     async function init() {
       if (!pubkey) {
         initializedPubkeyRef.current = null
@@ -31,9 +33,20 @@ export default function FollowingFeed() {
         return
       }
 
-      const followings = await client.fetchFollowings(pubkey)
+      const followings =
+        followingSet.size > 0 && refreshCount === 0
+          ? Array.from(followingSet)
+          : await client.fetchFollowings(pubkey)
+      if (cancelled) return
+
       setHasFollowings(followings.length > 0)
-      setSubRequests(await client.generateSubRequestsForPubkeys([pubkey, ...followings], pubkey))
+      const nextSubRequests = await client.generateSubRequestsForPubkeys(
+        [pubkey, ...followings],
+        pubkey
+      )
+      if (cancelled) return
+
+      setSubRequests(nextSubRequests)
 
       if (followings.length) {
         initializedPubkeyRef.current = pubkey
@@ -41,6 +54,9 @@ export default function FollowingFeed() {
     }
 
     init()
+    return () => {
+      cancelled = true
+    }
   }, [pubkey, followingSet, refreshCount])
 
   // Show empty state when user has no followings
