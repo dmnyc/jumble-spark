@@ -10,7 +10,12 @@ import {
 import { getProfileFromEvent, getRelayListFromEvent } from '@/lib/event-metadata'
 import { isElectron } from '@/lib/platform'
 import { formatPubkey, isValidPubkey, pubkeyToNpub, userIdToPubkey } from '@/lib/pubkey'
-import { filterOutBigRelays, getDefaultRelayUrls, getSearchRelayUrls } from '@/lib/relay'
+import {
+  filterOutBigRelays,
+  getDefaultRelayUrls,
+  getSearchRelayUrls,
+  mergeRelayUrls
+} from '@/lib/relay'
 import { SmartPool } from '@/lib/smart-pool'
 import { getPubkeysFromPTags, getServersFromServerTags, tagNameEquals } from '@/lib/tag'
 import { mergeTimelines } from '@/lib/timeline'
@@ -52,7 +57,10 @@ const TIMELINE_CACHE_MAX_SIZE = 200
 const TIMELINE_MAX_REFS = 2_000
 const RELAY_TIMELINE_EOSE_GRACE_TIMEOUT = 1_500
 const MULTI_TIMELINE_FLUSH_COALESCE_MS = 100
+const TIMELINE_STREAM_COALESCE_MS = 150
 const BIG_RELAY_EVENT_BATCH_DELAY_MS = 50
+const MAX_OUTBOX_RELAYS = 25
+const MIN_CACHED_RELAY_LIST_RATIO = 0.5
 
 class ClientService extends EventTarget {
   static instance: ClientService
@@ -750,13 +758,39 @@ class ClientService extends EventTarget {
     const that = this
     let events: NEvent[] = []
     let eosedAt: number | null = null
+    let previewFlushTimer: ReturnType<typeof setTimeout> | undefined
+    const clearPreviewFlushTimer = () => {
+      if (previewFlushTimer !== undefined) {
+        clearTimeout(previewFlushTimer)
+        previewFlushTimer = undefined
+      }
+    }
+    const schedulePreviewFlush = () => {
+      if (previewFlushTimer !== undefined || eosedAt) return
+      previewFlushTimer = setTimeout(() => {
+        previewFlushTimer = undefined
+        if (eosedAt || events.length === 0) return
+        if (!needSort) {
+          onEvents([...events], false)
+          return
+        }
+        const preview = [...events]
+          .sort((a, b) => compareEvents(b, a))
+          .concat(cachedEvents)
+          .slice(0, filter.limit)
+        onEvents(preview, false)
+      }, TIMELINE_STREAM_COALESCE_MS)
+    }
+
     const subCloser = this.subscribe(relays, since ? { ...filter, since } : filter, {
       startLogin,
       onevent: (evt: NEvent) => {
         that.addEventToCache(evt)
-        // not eosed yet, push to events
+        // not eosed yet, push to events and emit a coalesced preview
         if (!eosedAt) {
-          return events.push(evt)
+          events.push(evt)
+          schedulePreviewFlush()
+          return
         }
         // new event
         if (evt.created_at > eosedAt) {
@@ -793,6 +827,7 @@ class ClientService extends EventTarget {
         }
       },
       oneose: (eosed) => {
+        clearPreviewFlushTimer()
         if (eosed && !eosedAt) {
           eosedAt = dayjs().unix()
         }
@@ -845,6 +880,7 @@ class ClientService extends EventTarget {
     return {
       timelineKey: key,
       closer: () => {
+        clearPreviewFlushTimer()
         onEvents = () => {}
         onNew = () => {}
         subCloser.close()
@@ -1588,17 +1624,24 @@ class ClientService extends EventTarget {
       })
     )
 
-    return params.map(({ pubkey, kind }) => {
+    const itemsByKind = new Map<number, { pubkey: string; event: NEvent | null }[]>()
+    const results = params.map(({ pubkey, kind }) => {
       const key = `${pubkey}:${kind}`
-      const event = eventsMap.get(key)
-      if (event) {
-        indexedDb.putReplaceableEvent(event)
-        return event
-      } else {
-        indexedDb.putNullReplaceableEvent(pubkey, kind)
-        return null
+      const event = eventsMap.get(key) ?? null
+      let items = itemsByKind.get(kind)
+      if (!items) {
+        items = []
+        itemsByKind.set(kind, items)
       }
+      items.push({ pubkey, event })
+      return event
     })
+
+    for (const [kind, items] of itemsByKind.entries()) {
+      void indexedDb.putManyReplaceableEvents(kind, items).catch(() => {})
+    }
+
+    return results
   }
 
   private async fetchReplaceableEventsFromBigRelays(pubkeys: string[], kind: number) {
@@ -1865,19 +1908,18 @@ class ClientService extends EventTarget {
 
   // ================= Utils =================
 
-  async generateSubRequestsForPubkeys(pubkeys: string[], myPubkey?: string | null) {
-    // If many websocket connections are initiated simultaneously, it will be
-    // very slow on Safari (for unknown reason)
-    if (isSafari()) {
-      let urls = getDefaultRelayUrls()
-      if (myPubkey) {
-        const relayList = await this.fetchRelayList(myPubkey)
-        urls = relayList.read.concat(getDefaultRelayUrls()).slice(0, 5)
+  private getBootstrapRelayUrls(myReadRelays?: string[]) {
+    const merged = mergeRelayUrls(myReadRelays ?? [], getDefaultRelayUrls())
+    if (this.pool.isRelayUnavailable) {
+      const available = merged.filter((url) => !this.pool.isRelayUnavailable!(url))
+      if (available.length > 0) {
+        return available.slice(0, 4)
       }
-      return [{ urls, filter: { authors: pubkeys } }]
     }
+    return merged.slice(0, 4)
+  }
 
-    const relayLists = await this.fetchRelayLists(pubkeys)
+  private buildSubRequestsFromRelayLists(pubkeys: string[], relayLists: TRelayList[]) {
     const group: Record<string, Set<string>> = {}
     relayLists.forEach((relayList, index) => {
       const availableWriteRelays = this.pool.isRelayUnavailable
@@ -1896,26 +1938,129 @@ class ClientService extends EventTarget {
 
     const relayCount = Object.keys(group).length
     const coveredCount = new Map<string, number>()
+    const keptEntries: [string, Set<string>][] = []
     Object.entries(group)
       .sort(([, a], [, b]) => b.size - a.size)
-      .forEach(([url, pubkeys]) => {
+      .forEach(([url, authors]) => {
         if (
           relayCount > 10 &&
-          pubkeys.size < 10 &&
-          Array.from(pubkeys).every((pubkey) => (coveredCount.get(pubkey) ?? 0) >= 2)
+          authors.size < 10 &&
+          Array.from(authors).every((pubkey) => (coveredCount.get(pubkey) ?? 0) >= 2)
         ) {
-          delete group[url]
-        } else {
-          pubkeys.forEach((pubkey) => {
-            coveredCount.set(pubkey, (coveredCount.get(pubkey) ?? 0) + 1)
-          })
+          return
         }
+        authors.forEach((pubkey) => {
+          coveredCount.set(pubkey, (coveredCount.get(pubkey) ?? 0) + 1)
+        })
+        keptEntries.push([url, authors])
       })
 
-    return Object.entries(group).map(([url, authors]) => ({
+    return keptEntries.slice(0, MAX_OUTBOX_RELAYS).map(([url, authors]) => ({
       urls: [url],
       filter: { authors: Array.from(authors) }
     }))
+  }
+
+  async generateCachedSubRequestsForPubkeys(
+    pubkeys: string[],
+    myPubkey?: string | null,
+    myReadRelays?: string[]
+  ): Promise<{
+    subRequests: { urls: string[]; filter: { authors: string[] } }[]
+    isBootstrap: boolean
+  }> {
+    if (isSafari()) {
+      let readRelays = myReadRelays
+      if (!readRelays?.length && myPubkey) {
+        const cachedOwnRelayList = await indexedDb.getReplaceableEvent(myPubkey, kinds.RelayList)
+        if (cachedOwnRelayList) {
+          readRelays = getRelayListFromEvent(
+            cachedOwnRelayList,
+            storage.getFilterOutOnionRelays()
+          ).read
+        }
+      }
+      return {
+        subRequests: [
+          {
+            urls: this.getBootstrapRelayUrls(readRelays),
+            filter: { authors: pubkeys }
+          }
+        ],
+        isBootstrap: false
+      }
+    }
+
+    const cachedEvents = await indexedDb.getManyReplaceableEvents(pubkeys, kinds.RelayList)
+    let cachedCount = 0
+    for (const evt of cachedEvents) {
+      if (evt !== undefined) cachedCount++
+    }
+
+    const cachedRatio = pubkeys.length > 0 ? cachedCount / pubkeys.length : 1
+    if (cachedRatio < MIN_CACHED_RELAY_LIST_RATIO) {
+      let readRelays = myReadRelays
+      if (!readRelays?.length && myPubkey) {
+        const myIndex = pubkeys.indexOf(myPubkey)
+        const cachedOwnRelayList =
+          myIndex >= 0
+            ? cachedEvents[myIndex]
+            : await indexedDb.getReplaceableEvent(myPubkey, kinds.RelayList)
+        if (cachedOwnRelayList) {
+          readRelays = getRelayListFromEvent(
+            cachedOwnRelayList,
+            storage.getFilterOutOnionRelays()
+          ).read
+        }
+      }
+      return {
+        subRequests: [
+          {
+            urls: this.getBootstrapRelayUrls(readRelays),
+            filter: { authors: pubkeys }
+          }
+        ],
+        isBootstrap: true
+      }
+    }
+
+    const filterOutOnion = storage.getFilterOutOnionRelays()
+    const defaultRelays = getDefaultRelayUrls()
+    const relayLists = cachedEvents.map((event) => {
+      if (event) {
+        return getRelayListFromEvent(event, filterOutOnion)
+      }
+      return {
+        write: defaultRelays,
+        read: defaultRelays,
+        originalRelays: []
+      }
+    })
+
+    setTimeout(() => {
+      void this.fetchRelayLists(pubkeys).catch(() => {})
+    }, 2_000)
+
+    return {
+      subRequests: this.buildSubRequestsFromRelayLists(pubkeys, relayLists),
+      isBootstrap: false
+    }
+  }
+
+  async generateSubRequestsForPubkeys(pubkeys: string[], myPubkey?: string | null) {
+    // If many websocket connections are initiated simultaneously, it will be
+    // very slow on Safari (for unknown reason)
+    if (isSafari()) {
+      let urls = getDefaultRelayUrls()
+      if (myPubkey) {
+        const relayList = await this.fetchRelayList(myPubkey)
+        urls = this.getBootstrapRelayUrls(relayList.read)
+      }
+      return [{ urls, filter: { authors: pubkeys } }]
+    }
+
+    const relayLists = await this.fetchRelayLists(pubkeys)
+    return this.buildSubRequestsFromRelayLists(pubkeys, relayLists)
   }
 }
 

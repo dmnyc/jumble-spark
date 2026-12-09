@@ -4,6 +4,8 @@ import { useFeed } from '@/providers/FeedProvider'
 import relayInfoService from '@/services/relay-info.service'
 import { useEffect, useMemo, useState } from 'react'
 
+const RELAY_INFO_READY_TIMEOUT_MS = 250
+
 export default function RelaysFeed() {
   const { relayUrls, feedInfo } = useFeed()
   const [isReady, setIsReady] = useState(false)
@@ -18,12 +20,31 @@ export default function RelaysFeed() {
   }, [feedInfo])
 
   useEffect(() => {
+    let cancelled = false
+    const readyTimer = setTimeout(() => {
+      if (!cancelled) {
+        setIsReady(true)
+      }
+    }, RELAY_INFO_READY_TIMEOUT_MS)
+
     const init = async () => {
-      const relayInfos = await relayInfoService.getRelayInfos(relayUrls)
-      setAreAlgoRelays(relayInfos.every((relayInfo) => checkAlgoRelay(relayInfo)))
-      setIsReady(true)
+      try {
+        const relayInfos = await relayInfoService.getRelayInfos(relayUrls)
+        if (cancelled) return
+        setAreAlgoRelays(relayInfos.every((relayInfo) => checkAlgoRelay(relayInfo)))
+      } finally {
+        if (!cancelled) {
+          clearTimeout(readyTimer)
+          setIsReady(true)
+        }
+      }
     }
     init()
+
+    return () => {
+      cancelled = true
+      clearTimeout(readyTimer)
+    }
   }, [relayUrls])
 
   if (!isReady) {

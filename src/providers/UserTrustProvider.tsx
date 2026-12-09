@@ -3,7 +3,12 @@ import client from '@/services/client.service'
 import fayan from '@/services/fayan.service'
 import storage from '@/services/local-storage.service'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { useFollowList } from './FollowListProvider'
 import { useNostr } from './NostrProvider'
+
+const WOT_CRAWL_INITIAL_DELAY_MS = 5_000
+const WOT_CRAWL_BATCH_SIZE = 10
+const WOT_CRAWL_BATCH_DELAY_MS = 500
 
 type TUserTrustContext = {
   minTrustScore: number
@@ -30,6 +35,7 @@ const wotScoreMap = new Map<string, number>()
 
 export function UserTrustProvider({ children }: { children: React.ReactNode }) {
   const { pubkey: currentPubkey } = useNostr()
+  const { followingSet } = useFollowList()
   const [minTrustScore, setMinTrustScore] = useState(() => storage.getMinTrustScore())
   const [minTrustScoreMap, setMinTrustScoreMap] = useState<Record<string, number>>(() =>
     storage.getMinTrustScoreMap()
@@ -43,17 +49,23 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false
 
     const initWoT = async () => {
+      // Defer 2nd-degree WoT crawling so it does not compete with initial feed
+      // subscriptions and profile loading on cold startup.
+      await new Promise((resolve) => setTimeout(resolve, WOT_CRAWL_INITIAL_DELAY_MS))
+      if (cancelled) return
+
       const followings = await client.fetchFollowings(currentPubkey, false)
       if (cancelled) return
       followings.forEach((pubkey) => {
         if (!wotScoreMap.has(pubkey)) wotScoreMap.set(pubkey, 0)
       })
 
-      const batchSize = 20
-      for (let i = 0; i < followings.length; i += batchSize) {
-        const batch = followings.slice(i, i + batchSize)
+      for (let i = 0; i < followings.length; i += WOT_CRAWL_BATCH_SIZE) {
+        if (cancelled) return
+        const batch = followings.slice(i, i + WOT_CRAWL_BATCH_SIZE)
         await Promise.allSettled(
           batch.map(async (pubkey) => {
+            if (cancelled) return
             const _followings = await client.fetchFollowings(pubkey, false)
             if (cancelled) return
             _followings.forEach((following) => {
@@ -61,7 +73,8 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
             })
           })
         )
-        await new Promise((resolve) => setTimeout(resolve, 200))
+        if (cancelled) return
+        await new Promise((resolve) => setTimeout(resolve, WOT_CRAWL_BATCH_DELAY_MS))
       }
     }
     initWoT()
@@ -69,6 +82,13 @@ export function UserTrustProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
     }
   }, [currentPubkey])
+
+  useEffect(() => {
+    if (!currentPubkey) return
+    followingSet.forEach((pubkey) => {
+      if (!wotScoreMap.has(pubkey)) wotScoreMap.set(pubkey, 0)
+    })
+  }, [currentPubkey, followingSet])
 
   const isUserTrusted = useCallback(
     (pubkey: string) => {

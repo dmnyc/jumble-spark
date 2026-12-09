@@ -47,6 +47,8 @@ import NoteCard, { NoteCardLoadingSkeleton } from '../NoteCard'
 import PinnedNoteCard from '../PinnedNoteCard'
 
 const LIMIT = 200
+const FANOUT_LIMIT = 100
+const FANOUT_SUBREQUEST_THRESHOLD = 5
 const ALGO_LIMIT = 500
 const SHOW_COUNT = 10
 
@@ -70,6 +72,7 @@ const NoteList = forwardRef<
     filterFn?: (event: Event) => boolean
     showNewNotesDirectly?: boolean
     isPubkeyFeed?: boolean
+    mergeOnSubRequestsChange?: boolean
     onFilteredCountChange?: (count: number) => void
   }
 >(
@@ -87,6 +90,7 @@ const NoteList = forwardRef<
       filterFn,
       showNewNotesDirectly = false,
       isPubkeyFeed = false,
+      mergeOnSubRequestsChange = false,
       onFilteredCountChange
     },
     ref
@@ -371,21 +375,37 @@ const NoteList = forwardRef<
 
     useImperativeHandle(ref, () => ({ scrollToTop, refresh }), [])
 
+    const subRequestsKey = JSON.stringify(subRequests)
+    const showKindsKey = JSON.stringify(showKinds)
+    const prevResetKeyRef = useRef({ refreshCount, showKindsKey })
+
     useEffect(() => {
       if (!subRequests.length) return
 
+      const hardReset =
+        !mergeOnSubRequestsChange ||
+        prevResetKeyRef.current.refreshCount !== refreshCount ||
+        prevResetKeyRef.current.showKindsKey !== showKindsKey
+      prevResetKeyRef.current = { refreshCount, showKindsKey }
+
       sinceRef.current = undefined
-      setEvents([])
-      setStoredEvents([])
-      setNewEvents([])
       setReachedTimelineEnd(false)
-    }, [JSON.stringify(subRequests), refreshCount, JSON.stringify(showKinds)])
+      if (hardReset) {
+        setEvents([])
+        setStoredEvents([])
+        setNewEvents([])
+      }
+    }, [subRequestsKey, refreshCount, showKindsKey, mergeOnSubRequestsChange])
 
     useEffect(() => {
       if (!subRequests.length || !active) return
 
+      let cancelled = false
+
       async function init() {
-        setInitialLoading(true)
+        if (!mergeOnSubRequestsChange || eventsRef.current.length === 0) {
+          setInitialLoading(true)
+        }
 
         if (showKinds?.length === 0 && subRequests.every(({ filter }) => !filter.kinds)) {
           return () => {}
@@ -394,13 +414,28 @@ const NoteList = forwardRef<
         const since = sinceRef.current
 
         if (isPubkeyFeed) {
-          const storedEvents = await client.getEventsFromIndexed({
-            authors: subRequests.flatMap(({ filter }) => filter.authors ?? []),
-            kinds: showKinds,
-            limit: LIMIT
-          })
-          setStoredEvents(storedEvents)
+          const uniqueAuthors = Array.from(
+            new Set(subRequests.flatMap(({ filter }) => filter.authors ?? []))
+          )
+          void client
+            .getEventsFromIndexed({
+              authors: uniqueAuthors,
+              kinds: showKinds,
+              limit: LIMIT
+            })
+            .then((indexedEvents) => {
+              if (!cancelled && indexedEvents.length > 0) {
+                setStoredEvents(indexedEvents)
+              }
+            })
+            .catch(() => {})
         }
+
+        const perSubLimit = areAlgoRelays
+          ? ALGO_LIMIT
+          : subRequests.length > FANOUT_SUBREQUEST_THRESHOLD
+            ? FANOUT_LIMIT
+            : LIMIT
 
         const preprocessedSubRequests = await Promise.all(
           subRequests.map(async ({ urls, filter }) => {
@@ -410,11 +445,12 @@ const NoteList = forwardRef<
               filter: {
                 kinds: showKinds ?? [],
                 ...filter,
-                limit: areAlgoRelays ? ALGO_LIMIT : LIMIT
+                limit: perSubLimit
               }
             }
           })
         )
+        if (cancelled) return () => {}
 
         const handleNewEvents = (incomingEvents: Event[]) => {
           let recentEvents = incomingEvents
@@ -473,26 +509,32 @@ const NoteList = forwardRef<
         const { closer, timelineKey } = await client.subscribeTimeline(
           preprocessedSubRequests,
           {
-            onEvents: (events, eosed) => {
-              if (events.length > 0) {
+            onEvents: (incomingEvents, eosed) => {
+              if (cancelled) return
+              if (incomingEvents.length > 0) {
                 if (!since) {
-                  setEvents(events)
+                  setEvents((oldEvents) =>
+                    mergeOnSubRequestsChange && oldEvents.length > 0
+                      ? mergeTimelines([incomingEvents, oldEvents])
+                      : incomingEvents
+                  )
                 } else {
-                  const newEvents = events.filter((evt) => evt.created_at >= since)
-                  handleNewEvents(newEvents)
+                  const freshEvents = incomingEvents.filter((evt) => evt.created_at >= since)
+                  handleNewEvents(freshEvents)
                 }
               }
               if (eosed) {
-                threadService.addRepliesToThread(events)
+                threadService.addRepliesToThread(incomingEvents)
                 setInitialLoading(false)
               }
             },
             onNew: (event) => {
+              if (cancelled) return
               handleNewEvents([event])
               threadService.addRepliesToThread([event])
             },
             onClose: (url, reason) => {
-              if (!showRelayCloseReason) return
+              if (cancelled || !showRelayCloseReason) return
               if (isRelayDisconnectReason(reason)) return
 
               toast.error(`${url}: ${reason}`)
@@ -504,15 +546,20 @@ const NoteList = forwardRef<
             needSaveToDb: isPubkeyFeed
           }
         )
+        if (cancelled) {
+          closer()
+          return () => {}
+        }
         setTimelineKey(timelineKey)
         return closer
       }
 
       const promise = init()
       return () => {
+        cancelled = true
         promise.then((closer) => closer())
       }
-    }, [JSON.stringify(subRequests), refreshCount, JSON.stringify(showKinds), active])
+    }, [subRequestsKey, refreshCount, showKindsKey, active, mergeOnSubRequestsChange])
 
     const handleLoadMore = useCallback(async () => {
       if (!timelineKey || areAlgoRelays) return false
@@ -554,10 +601,19 @@ const NoteList = forwardRef<
       initialLoading
     })
 
+    const prevPaginationResetKeyRef = useRef({ refreshCount, showKindsKey })
     useEffect(() => {
+      const hardReset =
+        !mergeOnSubRequestsChange ||
+        prevPaginationResetKeyRef.current.refreshCount !== refreshCount ||
+        prevPaginationResetKeyRef.current.showKindsKey !== showKindsKey
+      prevPaginationResetKeyRef.current = { refreshCount, showKindsKey }
+
       setHasMore(true)
-      setShowCount(SHOW_COUNT)
-    }, [JSON.stringify(subRequests), refreshCount, JSON.stringify(showKinds)])
+      if (hardReset) {
+        setShowCount(SHOW_COUNT)
+      }
+    }, [subRequestsKey, refreshCount, showKindsKey, mergeOnSubRequestsChange])
 
     const showNewEvents = () => {
       setEvents((oldEvents) => mergeTimelines([newEvents, oldEvents]))

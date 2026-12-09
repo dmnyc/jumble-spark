@@ -1,9 +1,12 @@
 import type { Event as NEvent } from 'nostr-tools'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockSubscribeRelays } = vi.hoisted(() => ({
-  mockSubscribeRelays: vi.fn()
-}))
+const { mockSubscribeRelays, mockGetManyReplaceableEvents, mockPutManyReplaceableEvents } =
+  vi.hoisted(() => ({
+    mockSubscribeRelays: vi.fn(),
+    mockGetManyReplaceableEvents: vi.fn().mockResolvedValue([]),
+    mockPutManyReplaceableEvents: vi.fn().mockResolvedValue(undefined)
+  }))
 
 vi.mock('@/lib/relay-subscription', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/relay-subscription')>()
@@ -21,13 +24,15 @@ vi.mock('./indexed-db.service', () => ({
     putEvents: vi.fn().mockResolvedValue(undefined),
     getReplaceableEvent: vi.fn().mockResolvedValue(null),
     putReplaceableEvent: vi.fn().mockResolvedValue(undefined),
-    getManyReplaceableEvents: vi.fn().mockResolvedValue([])
+    putManyReplaceableEvents: mockPutManyReplaceableEvents,
+    getManyReplaceableEvents: mockGetManyReplaceableEvents
   }
 }))
 
 vi.mock('./local-storage.service', () => ({
   default: {
     getAllowInsecureConnection: vi.fn(() => false),
+    getFilterOutOnionRelays: vi.fn(() => false),
     getDefaultRelayUrls: vi.fn(() => ['wss://big-1.example', 'wss://big-2.example']),
     getMediaUploadServiceConfig: vi.fn(() => ({ type: 'nip96', service: '' }))
   }
@@ -197,5 +202,78 @@ describe('ClientService timeline streaming and event batching', () => {
     expect(subs[1].close).toHaveBeenCalledTimes(1)
 
     sub.closer()
+  })
+
+  it('streams a sorted pre-EOSE preview batch after 150ms before slow relays finish EOSE', async () => {
+    const onEvents = vi.fn()
+    const sub = await client.subscribeTimeline(
+      [{ urls: ['wss://slow-eose.example'], filter: { kinds: [1], limit: 20 } }],
+      { onEvents, onNew: vi.fn() }
+    )
+
+    expect(subs).toHaveLength(1)
+
+    const older = makeEvent('pre-1', 1_000)
+    const newer = makeEvent('pre-2', 1_200)
+    subs[0].handlers.onevent?.(older)
+    subs[0].handlers.onevent?.(newer)
+
+    // Not emitted synchronously before the 150ms coalesce window
+    expect(onEvents).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onEvents).toHaveBeenCalledTimes(1)
+    expect(onEvents).toHaveBeenLastCalledWith([newer, older], false)
+
+    // Final EOSE emits once more with eosed=true
+    const newest = makeEvent('pre-3', 1_500)
+    subs[0].handlers.onevent?.(newest)
+    subs[0].handlers.oneose?.(true)
+    expect(onEvents).toHaveBeenCalledTimes(2)
+    expect(onEvents).toHaveBeenLastCalledWith([newest, newer, older], true)
+
+    // Advancing past 150ms does not fire any stale preview timer
+    await vi.advanceTimersByTimeAsync(200)
+    expect(onEvents).toHaveBeenCalledTimes(2)
+
+    sub.closer()
+  })
+
+  it('returns immediate bootstrap sub-request on cold relay-list cache without network queries', async () => {
+    const pubkeys = ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)]
+    mockGetManyReplaceableEvents.mockResolvedValueOnce([undefined, undefined, undefined])
+
+    const result = await client.generateCachedSubRequestsForPubkeys(pubkeys, pubkeys[0], [
+      'wss://my-read.example'
+    ])
+
+    expect(result.isBootstrap).toBe(true)
+    expect(result.subRequests).toEqual([
+      {
+        urls: ['wss://my-read.example/', 'wss://big-1.example/', 'wss://big-2.example/'],
+        filter: { authors: pubkeys }
+      }
+    ])
+    expect(subs).toHaveLength(0)
+  })
+
+  it('uses cached outbox relay lists immediately when warm and caps fan-out to 25 relays', async () => {
+    const pubkeys = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const relayListEvents = pubkeys.map((pubkey, i): NEvent => ({
+      id: `rl-${i}`,
+      pubkey,
+      created_at: 1_000,
+      kind: 10002,
+      tags: [['r', `wss://outbox-${i}.example/`, 'write']],
+      content: '',
+      sig: '0'.repeat(128)
+    }))
+    mockGetManyReplaceableEvents.mockResolvedValueOnce(relayListEvents)
+
+    const result = await client.generateCachedSubRequestsForPubkeys(pubkeys, pubkeys[0])
+
+    expect(result.isBootstrap).toBe(false)
+    expect(result.subRequests.length).toBe(25)
+    expect(subs).toHaveLength(0)
   })
 })

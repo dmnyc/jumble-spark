@@ -20,7 +20,8 @@ export default function NormalFeed({
   showRelayCloseReason = false,
   disable24hMode = false,
   onRefresh,
-  isPubkeyFeed = false
+  isPubkeyFeed = false,
+  mergeOnSubRequestsChange = false
 }: {
   feedId: string
   subRequests: TFeedSubRequest[]
@@ -29,6 +30,7 @@ export default function NormalFeed({
   disable24hMode?: boolean
   onRefresh?: () => void
   isPubkeyFeed?: boolean
+  mergeOnSubRequestsChange?: boolean
 }) {
   const { getShowKinds } = useKindFilter()
   const { getMinTrustScore } = useUserTrust()
@@ -149,6 +151,7 @@ export default function NormalFeed({
             areAlgoRelays={areAlgoRelays}
             showRelayCloseReason={showRelayCloseReason}
             isPubkeyFeed={isPubkeyFeed}
+            mergeOnSubRequestsChange={mergeOnSubRequestsChange}
             trustScoreThreshold={trustScoreThreshold}
           />
         )
