@@ -49,6 +49,19 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
     setTimeout(() => setIsPickerOpen(false), 100)
   }, [isEmojiReactionsOpen])
 
+  const prefetchStats = () => {
+    if (pubkey && !noteStats?.updatedAt) {
+      void stuffStatsService.fetchStuffStats(event ?? stuffKey, pubkey).catch(() => {})
+    }
+  }
+
+  const handleOpenChange = (open: boolean) => {
+    if (open) {
+      prefetchStats()
+    }
+    setIsEmojiReactionsOpen(open)
+  }
+
   const like = async (emoji: string | TEmoji) => {
     checkLogin(async () => {
       if (liking || !pubkey) return
@@ -57,9 +70,7 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
       const timer = setTimeout(() => setLiking(false), 10_000)
 
       try {
-        if (!noteStats?.updatedAt) {
-          await stuffStatsService.fetchStuffStats(event ?? stuffKey, pubkey)
-        }
+        prefetchStats()
 
         const reaction = event
           ? createReactionDraftEvent(event, emoji)
@@ -84,7 +95,7 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
     isLongPressRef.current = false
     longPressTimerRef.current = setTimeout(() => {
       isLongPressRef.current = true
-      setIsEmojiReactionsOpen(true)
+      handleOpenChange(true)
     }, LONG_PRESS_THRESHOLD)
   }
 
@@ -108,7 +119,7 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
       e.stopPropagation()
       like(quickReactionEmoji)
     } else {
-      setIsEmojiReactionsOpen(true)
+      handleOpenChange(true)
     }
   }
 
@@ -144,7 +155,7 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
     return (
       <>
         {trigger}
-        <Drawer open={isEmojiReactionsOpen} onOpenChange={setIsEmojiReactionsOpen}>
+        <Drawer open={isEmojiReactionsOpen} onOpenChange={handleOpenChange}>
           <DrawerContent title={t('React')}>
             <ExpressionPicker
               onEmojiClick={(emoji) => {
@@ -161,7 +172,7 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
   }
 
   return (
-    <Popover open={isEmojiReactionsOpen} onOpenChange={(open) => setIsEmojiReactionsOpen(open)}>
+    <Popover open={isEmojiReactionsOpen} onOpenChange={handleOpenChange}>
       <PopoverAnchor asChild>{trigger}</PopoverAnchor>
       <PopoverContent side="top" className="w-fit overflow-hidden p-0 shadow-lg">
         {isPickerOpen ? (

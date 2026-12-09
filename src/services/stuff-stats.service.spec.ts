@@ -196,4 +196,86 @@ describe('StuffStatsService.fetchStuffStats', () => {
     expect(queriedRelays[0]).toBe('wss://protected-room.example/')
     expect(queriedRelays).toContain('wss://author-private.example/')
   })
+
+  it('deduplicates concurrent fetchStuffStats calls for the same item and pubkey', async () => {
+    const authorPubkey = 'a'.repeat(64)
+    const viewerPubkey = 'b'.repeat(64)
+    const note = makeNoteEvent('4'.repeat(64), authorPubkey)
+    mocks.fetchRelayList.mockResolvedValue({
+      read: ['wss://read-1.example/'],
+      write: ['wss://read-1.example/'],
+      originalRelays: []
+    })
+    mocks.getSeenEventRelayUrls.mockReturnValue([])
+
+    let resolveFetch!: (events: Event[]) => void
+    mocks.fetchEvents.mockImplementation(
+      () =>
+        new Promise<Event[]>((resolve) => {
+          resolveFetch = resolve
+        })
+    )
+
+    const stuffStatsService = (await import('./stuff-stats.service')).default
+    const first = stuffStatsService.fetchStuffStats(note, viewerPubkey)
+    const second = stuffStatsService.fetchStuffStats(note, viewerPubkey)
+
+    expect(second).toBe(first)
+
+    await Promise.resolve()
+    await Promise.resolve()
+    resolveFetch([])
+    await Promise.all([first, second])
+    expect(mocks.fetchEvents).toHaveBeenCalledTimes(1)
+
+    // After completion, a subsequent fetch runs again (incremental refresh).
+    mocks.fetchEvents.mockResolvedValueOnce([])
+    await stuffStatsService.fetchStuffStats(note, viewerPubkey)
+    expect(mocks.fetchEvents).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the in-flight entry if fetchStuffStats rejects and isolates different pubkeys', async () => {
+    const authorPubkey = 'a'.repeat(64)
+    const note = makeNoteEvent('5'.repeat(64), authorPubkey)
+    mocks.fetchRelayList.mockResolvedValue({
+      read: ['wss://read-1.example/'],
+      write: ['wss://read-1.example/'],
+      originalRelays: []
+    })
+    mocks.getSeenEventRelayUrls.mockReturnValue([])
+
+    mocks.fetchEvents.mockRejectedValueOnce(new Error('relay failure'))
+    const stuffStatsService = (await import('./stuff-stats.service')).default
+    await expect(stuffStatsService.fetchStuffStats(note, 'b'.repeat(64))).rejects.toThrow(
+      'relay failure'
+    )
+
+    let resolveFirst!: (events: Event[]) => void
+    let resolveSecond!: (events: Event[]) => void
+    mocks.fetchEvents
+      .mockImplementationOnce(
+        () =>
+          new Promise<Event[]>((resolve) => {
+            resolveFirst = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Event[]>((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+
+    const anonFetch = stuffStatsService.fetchStuffStats(note, null)
+    const authedFetch = stuffStatsService.fetchStuffStats(note, 'b'.repeat(64))
+    expect(authedFetch).not.toBe(anonFetch)
+
+    // Let fetchRelayList/fetchProfile microtasks settle before resolving fetchEvents.
+    await Promise.resolve()
+    await Promise.resolve()
+    resolveFirst([])
+    resolveSecond([])
+    await Promise.all([anonFetch, authedFetch])
+    expect(mocks.fetchEvents).toHaveBeenCalledTimes(3)
+  })
 })

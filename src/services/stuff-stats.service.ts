@@ -44,6 +44,7 @@ class StuffStatsService {
   static instance: StuffStatsService
   private stuffStatsMap = new BoundedMap<string, Partial<TStuffStats>>({ maxSize: 2_000 })
   private fetchedRelaysMap = new BoundedMap<string, Set<string>>({ maxSize: 2_000 })
+  private inFlightFetches = new Map<string, Promise<Partial<TStuffStats>>>()
   private stuffStatsSubscribers = new Map<string, Set<() => void>>()
 
   constructor() {
@@ -53,12 +54,32 @@ class StuffStatsService {
     return StuffStatsService.instance
   }
 
-  async fetchStuffStats(stuff: Event | string, pubkey?: string | null) {
+  fetchStuffStats(stuff: Event | string, pubkey?: string | null): Promise<Partial<TStuffStats>> {
+    const key = typeof stuff === 'string' ? stuff : getEventKey(stuff)
+    const inFlightKey = `${key}:${pubkey ?? ''}`
+    const existing = this.inFlightFetches.get(inFlightKey)
+    if (existing) {
+      return existing
+    }
+
+    const promise = this._fetchStuffStats(stuff, key, pubkey).finally(() => {
+      if (this.inFlightFetches.get(inFlightKey) === promise) {
+        this.inFlightFetches.delete(inFlightKey)
+      }
+    })
+    this.inFlightFetches.set(inFlightKey, promise)
+    return promise
+  }
+
+  private async _fetchStuffStats(
+    stuff: Event | string,
+    key: string,
+    pubkey?: string | null
+  ): Promise<Partial<TStuffStats>> {
     const { event, externalContent } =
       typeof stuff === 'string'
         ? { event: undefined, externalContent: stuff }
         : { event: stuff, externalContent: undefined }
-    const key = event ? getEventKey(event) : externalContent
     const oldStats = this.stuffStatsMap.get(key)
     const since = oldStats?.updatedAt
     const authorPubkey = event ? getEventAuthorPubkey(event) : undefined
