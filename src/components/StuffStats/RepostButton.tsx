@@ -40,6 +40,12 @@ export default function RepostButton({ stuff }: { stuff: Event | string }) {
 
   const canRepost = !hasReposted && !reposting && !!event
 
+  const prefetchStats = () => {
+    if (pubkey && !noteStats?.updatedAt) {
+      void stuffStatsService.fetchStuffStats(stuff, pubkey).catch(() => {})
+    }
+  }
+
   const repost = async () => {
     checkLogin(async () => {
       if (!canRepost || !pubkey) return
@@ -50,12 +56,7 @@ export default function RepostButton({ stuff }: { stuff: Event | string }) {
       try {
         const hasReposted = noteStats?.repostPubkeySet?.has(pubkey)
         if (hasReposted) return
-        if (!noteStats?.updatedAt) {
-          const noteStats = await stuffStatsService.fetchStuffStats(stuff, pubkey)
-          if (noteStats.repostPubkeySet?.has(pubkey)) {
-            return
-          }
-        }
+        prefetchStats()
 
         const repost = createRepostDraftEvent(event)
         const evt = await publish(repost)
@@ -84,6 +85,7 @@ export default function RepostButton({ stuff }: { stuff: Event | string }) {
         if (!event) return
 
         if (isSmallScreen) {
+          prefetchStats()
           setIsDrawerOpen(true)
         }
       }}
@@ -147,7 +149,11 @@ export default function RepostButton({ stuff }: { stuff: Event | string }) {
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) prefetchStats()
+        }}
+      >
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent>
           <DropdownMenuItem
