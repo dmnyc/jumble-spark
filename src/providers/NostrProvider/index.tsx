@@ -1,6 +1,6 @@
 import LoginDialog from '@/components/LoginDialog'
 import PasswordInputDialog from '@/components/PasswordInputDialog'
-import { ApplicationDataKey, ExtendedKind } from '@/constants'
+import { ExtendedKind } from '@/constants'
 import {
   createDeletionRequestDraftEvent,
   createFollowListDraftEvent,
@@ -8,12 +8,7 @@ import {
   createRelayListDraftEvent,
   createSeenNotificationsAtDraftEvent
 } from '@/lib/draft-event'
-import {
-  getLatestEvent,
-  getReplaceableEventIdentifier,
-  isProtectedEvent,
-  minePow
-} from '@/lib/event'
+import { isProtectedEvent, minePow } from '@/lib/event'
 import { getProfileFromEvent, getRelayListFromEvent } from '@/lib/event-metadata'
 import { formatPubkey, pubkeyToNpub } from '@/lib/pubkey'
 import { getDefaultRelayUrls } from '@/lib/relay'
@@ -40,10 +35,11 @@ import dayjs from 'dayjs'
 import { Event, kinds, VerifiedEvent } from 'nostr-tools'
 import * as nip19 from 'nostr-tools/nip19'
 import * as nip49 from 'nostr-tools/nip49'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, Dispatch, SetStateAction, useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useDeletedEvent } from '../DeletedEventProvider'
+import { bootstrapAccount } from './bootstrap'
 import { BunkerSigner } from './bunker.signer'
 import { Nip07Signer } from './nip-07.signer'
 import { NostrConnectionSigner } from './nostrConnection.signer'
@@ -270,155 +266,146 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
         setPinnedUsersEvent(storedPinnedUsersEvent)
       }
 
+      const setIfNewer = (
+        setter: Dispatch<SetStateAction<Event | null>>,
+        event: Event
+      ) => {
+        setter((prev) => (!prev || event.created_at > prev.created_at ? event : prev))
+      }
+
       const defaultRelays = getDefaultRelayUrls()
-      const relayListEvents = await client.fetchEvents(defaultRelays, {
-        kinds: [kinds.RelayList],
-        authors: [account.pubkey]
-      })
-      const relayListEvent = getLatestEvent(relayListEvents) ?? storedRelayListEvent
-      const relayList = getRelayListFromEvent(relayListEvent, storage.getFilterOutOnionRelays())
-      if (relayListEvent) {
-        client.updateRelayListCache(relayListEvent)
-        await indexedDb.putReplaceableEvent(relayListEvent)
-      }
-      if (controller.signal.aborted) return
-      setRelayList(relayList)
-
-      const events = await client.fetchEvents(relayList.write.concat(defaultRelays).slice(0, 4), [
-        {
-          kinds: [
-            kinds.Metadata,
-            kinds.Contacts,
-            kinds.Mutelist,
-            kinds.BookmarkList,
-            ExtendedKind.FAVORITE_RELAYS,
-            ExtendedKind.BLOSSOM_SERVER_LIST,
-            kinds.UserEmojiList,
-            kinds.Pinlist,
-            ExtendedKind.PINNED_USERS
-          ],
-          authors: [account.pubkey]
+      await bootstrapAccount({
+        pubkey: account.pubkey,
+        defaultRelays,
+        filterOutOnionRelays: storage.getFilterOutOnionRelays(),
+        storedEvents: {
+          relayList: storedRelayListEvent,
+          profile: storedProfileEvent,
+          followList: storedFollowListEvent,
+          muteList: storedMuteListEvent,
+          bookmarkList: storedBookmarkListEvent,
+          favoriteRelays: storedFavoriteRelaysEvent,
+          userEmojiList: storedUserEmojiListEvent,
+          pinList: storedPinListEvent,
+          pinnedUsers: storedPinnedUsersEvent
         },
-        {
-          kinds: [kinds.Application],
-          authors: [account.pubkey],
-          '#d': [ApplicationDataKey.NOTIFICATIONS_SEEN_AT]
+        storedNotificationsSeenAt,
+        signal: controller.signal,
+        fetchEvents: (urls, filter, options) => client.fetchEvents(urls, filter, options),
+        onRelayList: (event, nextRelayList) => {
+          if (event) {
+            setRelayList(nextRelayList)
+            return client.updateRelayListCache(event).then(() => undefined)
+          }
+          setRelayList((prev) => prev ?? nextRelayList)
+        },
+        onInitialRelayListReady: (initialRelayList) => {
+          const pubkey = account.pubkey
+          client
+            .fetchEvents(
+              initialRelayList.write.slice(0, 4),
+              [
+                {
+                  authors: [pubkey],
+                  kinds: [kinds.Reaction, kinds.Repost],
+                  limit: 100
+                },
+                {
+                  '#P': [pubkey],
+                  kinds: [kinds.Zap],
+                  limit: 100
+                }
+              ],
+              {
+                onevent: (evt) => {
+                  if (!controller.signal.aborted) {
+                    stuffStatsService.updateStuffStatsByEvents([evt])
+                  }
+                },
+                signal: controller.signal
+              }
+            )
+            .then((events) => {
+              if (!controller.signal.aborted && events.length > 0) {
+                stuffStatsService.updateStuffStatsByEvents(events)
+              }
+            })
+            .catch((error) => {
+              if (!controller.signal.aborted) {
+                console.error('[NostrProvider] Failed to fetch account interactions:', error)
+              }
+            })
+        },
+        onProfile: (event) => {
+          setIfNewer(setProfileEvent, event)
+          setProfile((prev) =>
+            !prev || (prev.created_at ?? -1) < event.created_at
+              ? getProfileFromEvent(event)
+              : prev
+          )
+          return client.updateProfileEventCache(event)
+        },
+        onFallbackProfile: () => {
+          setProfile(
+            (prev) =>
+              prev ?? {
+                pubkey: account.pubkey,
+                npub: pubkeyToNpub(account.pubkey) ?? '',
+                username: formatPubkey(account.pubkey)
+              }
+          )
+        },
+        onFollowList: (event) => {
+          setIfNewer(setFollowListEvent, event)
+          return client.updateFollowListCache(event)
+        },
+        onMuteList: (event) => {
+          setIfNewer(setMuteListEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onBookmarkList: (event) => {
+          setIfNewer(setBookmarkListEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onFavoriteRelays: (event) => {
+          setIfNewer(setFavoriteRelaysEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onBlossomServerList: (event) => {
+          return client.updateBlossomServerListEventCache(event)
+        },
+        onUserEmojiList: (event) => {
+          setIfNewer(setUserEmojiListEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onPinList: (event) => {
+          setIfNewer(setPinListEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onPinnedUsers: (event) => {
+          setIfNewer(setPinnedUsersEvent, event)
+          return indexedDb.putReplaceableEvent(event).then(() => undefined)
+        },
+        onNotificationsSeenAt: (seenAt) => {
+          setNotificationsSeenAt((prev) => Math.max(prev, seenAt))
+          storage.setLastReadNotificationTime(
+            account.pubkey,
+            Math.max(storage.getLastReadNotificationTime(account.pubkey), seenAt)
+          )
         }
-      ])
+      })
+
       if (controller.signal.aborted) return
-      const sortedEvents = events.sort((a, b) => b.created_at - a.created_at)
-      const profileEvent = sortedEvents.find((e) => e.kind === kinds.Metadata)
-      const followListEvent = sortedEvents.find((e) => e.kind === kinds.Contacts)
-      const muteListEvent = sortedEvents.find((e) => e.kind === kinds.Mutelist)
-      const bookmarkListEvent = sortedEvents.find((e) => e.kind === kinds.BookmarkList)
-      const favoriteRelaysEvent = sortedEvents.find((e) => e.kind === ExtendedKind.FAVORITE_RELAYS)
-      const blossomServerListEvent = sortedEvents.find(
-        (e) => e.kind === ExtendedKind.BLOSSOM_SERVER_LIST
-      )
-      const userEmojiListEvent = sortedEvents.find((e) => e.kind === kinds.UserEmojiList)
-      const notificationsSeenAtEvent = sortedEvents.find(
-        (e) =>
-          e.kind === kinds.Application &&
-          getReplaceableEventIdentifier(e) === ApplicationDataKey.NOTIFICATIONS_SEEN_AT
-      )
-      const pinnedNotesEvent = sortedEvents.find((e) => e.kind === kinds.Pinlist)
-      const pinnedUsersEvent = sortedEvents.find((e) => e.kind === ExtendedKind.PINNED_USERS)
-
-      if (profileEvent) {
-        const updatedProfileEvent = await indexedDb.putReplaceableEvent(profileEvent)
-        if (updatedProfileEvent.id === profileEvent.id) {
-          setProfileEvent(updatedProfileEvent)
-          setProfile(getProfileFromEvent(updatedProfileEvent))
-        }
-      } else if (!storedProfileEvent) {
-        setProfile({
-          pubkey: account.pubkey,
-          npub: pubkeyToNpub(account.pubkey) ?? '',
-          username: formatPubkey(account.pubkey)
-        })
-      }
-      if (followListEvent) {
-        const updatedFollowListEvent = await indexedDb.putReplaceableEvent(followListEvent)
-        if (updatedFollowListEvent.id === followListEvent.id) {
-          setFollowListEvent(followListEvent)
-        }
-      }
-      if (muteListEvent) {
-        const updatedMuteListEvent = await indexedDb.putReplaceableEvent(muteListEvent)
-        if (updatedMuteListEvent.id === muteListEvent.id) {
-          setMuteListEvent(muteListEvent)
-        }
-      }
-      if (bookmarkListEvent) {
-        const updateBookmarkListEvent = await indexedDb.putReplaceableEvent(bookmarkListEvent)
-        if (updateBookmarkListEvent.id === bookmarkListEvent.id) {
-          setBookmarkListEvent(bookmarkListEvent)
-        }
-      }
-      if (favoriteRelaysEvent) {
-        const updatedFavoriteRelaysEvent = await indexedDb.putReplaceableEvent(favoriteRelaysEvent)
-        if (updatedFavoriteRelaysEvent.id === favoriteRelaysEvent.id) {
-          setFavoriteRelaysEvent(updatedFavoriteRelaysEvent)
-        }
-      }
-      if (blossomServerListEvent) {
-        await client.updateBlossomServerListEventCache(blossomServerListEvent)
-      }
-      if (userEmojiListEvent) {
-        const updatedUserEmojiListEvent = await indexedDb.putReplaceableEvent(userEmojiListEvent)
-        if (updatedUserEmojiListEvent.id === userEmojiListEvent.id) {
-          setUserEmojiListEvent(updatedUserEmojiListEvent)
-        }
-      }
-      if (pinnedNotesEvent) {
-        const updatedPinnedNotesEvent = await indexedDb.putReplaceableEvent(pinnedNotesEvent)
-        if (updatedPinnedNotesEvent.id === pinnedNotesEvent.id) {
-          setPinListEvent(updatedPinnedNotesEvent)
-        }
-      }
-      if (pinnedUsersEvent) {
-        const updatedPinnedUsersEvent = await indexedDb.putReplaceableEvent(pinnedUsersEvent)
-        if (updatedPinnedUsersEvent.id === pinnedUsersEvent.id) {
-          setPinnedUsersEvent(updatedPinnedUsersEvent)
-        }
-      }
-
-      const notificationsSeenAt = Math.max(
-        notificationsSeenAtEvent?.created_at ?? 0,
-        storedNotificationsSeenAt
-      )
-      setNotificationsSeenAt(notificationsSeenAt)
-      storage.setLastReadNotificationTime(account.pubkey, notificationsSeenAt)
-
       client.initUserIndexFromFollowings(account.pubkey, controller.signal)
     }
-    init()
+    init().catch((error) => {
+      if (!controller.signal.aborted) {
+        console.error('[NostrProvider] Failed to initialize account:', error)
+      }
+    })
     return () => {
       controller.abort()
     }
-  }, [account])
-
-  useEffect(() => {
-    if (!account) return
-
-    const initInteractions = async () => {
-      const pubkey = account.pubkey
-      const relayList = await client.fetchRelayList(pubkey)
-      const events = await client.fetchEvents(relayList.write.slice(0, 4), [
-        {
-          authors: [pubkey],
-          kinds: [kinds.Reaction, kinds.Repost],
-          limit: 100
-        },
-        {
-          '#P': [pubkey],
-          kinds: [kinds.Zap],
-          limit: 100
-        }
-      ])
-      stuffStatsService.updateStuffStatsByEvents(events)
-    }
-    initInteractions()
   }, [account])
 
   useEffect(() => {
