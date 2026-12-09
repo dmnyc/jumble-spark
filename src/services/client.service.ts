@@ -803,24 +803,47 @@ class ClientService extends EventTarget {
     relayUrls.forEach((url) => set.add(url))
   }
 
-  private async query(urls: string[], filter: Filter | Filter[], onevent?: (evt: NEvent) => void) {
+  private async query(
+    urls: string[],
+    filter: Filter | Filter[],
+    onevent?: (evt: NEvent) => void,
+    signal?: AbortSignal
+  ) {
+    if (signal?.aborted) {
+      return []
+    }
     return await new Promise<NEvent[]>((resolve) => {
       const events: NEvent[] = []
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        signal?.removeEventListener('abort', handleAbort)
+        resolve(events)
+      }
+      const handleAbort = () => {
+        sub.close()
+        finish()
+      }
       const sub = this.subscribe(urls, filter, {
         onevent(evt) {
+          if (settled || signal?.aborted) return
           onevent?.(evt)
           events.push(evt)
         },
         oneose: (eosed) => {
           if (eosed) {
             sub.close()
-            resolve(events)
+            finish()
           }
         },
         onAllClose: () => {
-          resolve(events)
+          finish()
         }
       })
+      if (!settled) {
+        signal?.addEventListener('abort', handleAbort, { once: true })
+      }
     })
   }
 
@@ -829,17 +852,20 @@ class ClientService extends EventTarget {
     filter: Filter | Filter[],
     {
       onevent,
-      cache = false
+      cache = false,
+      signal
     }: {
       onevent?: (evt: NEvent) => void
       cache?: boolean
+      signal?: AbortSignal
     } = {}
   ) {
     const relays = Array.from(new Set(urls))
     const events = await this.query(
       relays.length > 0 ? relays : getDefaultRelayUrls(),
       filter,
-      onevent
+      onevent,
+      signal
     )
 
     // Dedup events from multiple relays
