@@ -15,6 +15,7 @@ export type TSubHandlers = {
 
 export interface IRelay {
   readonly url: string
+  readonly connected?: boolean
   publishTimeout: number
   publish(event: Event): Promise<unknown>
   auth(signAuthEvent: TSignAuthEvent): Promise<unknown>

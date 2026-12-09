@@ -14,7 +14,7 @@ import { filterOutBigRelays, getDefaultRelayUrls, getSearchRelayUrls } from '@/l
 import { SmartPool } from '@/lib/smart-pool'
 import { getPubkeysFromPTags, getServersFromServerTags, tagNameEquals } from '@/lib/tag'
 import { mergeTimelines } from '@/lib/timeline'
-import { subscribeRelays } from '@/lib/relay-subscription'
+import { RELAY_QUERY_EOSE_GRACE_TIMEOUT, subscribeRelays } from '@/lib/relay-subscription'
 import { isInsecureUrl, isLocalNetworkUrl, isWebsocketUrl, normalizeUrl } from '@/lib/url'
 import { isSafari } from '@/lib/utils'
 import { ISigner, TProfile, TPublishOptions, TRelayList, TSubRequestFilter } from '@/types'
@@ -517,13 +517,15 @@ class ClientService extends EventTarget {
       oneose,
       onclose,
       startLogin,
-      onAllClose
+      onAllClose,
+      eoseGraceTimeout
     }: {
       onevent?: (evt: NEvent) => void
       oneose?: (eosed: boolean) => void
       onclose?: (url: string, reason: string) => void
       startLogin?: () => void
       onAllClose?: (reasons: string[]) => void
+      eoseGraceTimeout?: number
     }
   ) {
     const relays = Array.from(new Set(urls))
@@ -547,6 +549,7 @@ class ClientService extends EventTarget {
       onclose,
       onAllClose,
       startLogin,
+      eoseGraceTimeout,
       getAuthenticator: () => {
         if (!that.signer) return undefined
         return async (relay) => {
@@ -839,7 +842,8 @@ class ClientService extends EventTarget {
         },
         onAllClose: () => {
           finish()
-        }
+        },
+        eoseGraceTimeout: RELAY_QUERY_EOSE_GRACE_TIMEOUT
       })
       if (!settled) {
         signal?.addEventListener('abort', handleAbort, { once: true })

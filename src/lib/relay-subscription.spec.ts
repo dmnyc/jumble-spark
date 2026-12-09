@@ -1,10 +1,15 @@
 import type { Filter } from 'nostr-tools'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IRelay, IRelayPool, TSubHandlers } from '@/types/relay-pool'
-import { RELAY_SUBSCRIPTION_EOSE_TIMEOUT, subscribeRelays } from './relay-subscription'
+import {
+  RELAY_QUERY_EOSE_GRACE_TIMEOUT,
+  RELAY_SUBSCRIPTION_EOSE_TIMEOUT,
+  subscribeRelays
+} from './relay-subscription'
 
 class FakeRelay implements IRelay {
   publishTimeout = 10_000
+  connected = true
   handlers?: TSubHandlers
   subscribeCount = 0
 
@@ -129,6 +134,65 @@ describe('subscribeRelays', () => {
     await flushPromises()
 
     expect(oneose).toHaveBeenCalledWith(true)
+  })
+
+  it('settles hung straggler relays after eoseGraceTimeout once a connected relay EOSEs', async () => {
+    const pool = new FakePool()
+    const fastRelay = new FakeRelay('wss://fast.example')
+    pool.relays.set(fastRelay.url, fastRelay)
+    pool.ensureRelay = async (url: string) => {
+      if (url === fastRelay.url) return fastRelay
+      return await new Promise<IRelay>(() => {})
+    }
+
+    const oneose = vi.fn()
+    subscribeRelays(pool, ['wss://fast.example', 'wss://hung.example'], [{}], {
+      oneose,
+      eoseGraceTimeout: RELAY_QUERY_EOSE_GRACE_TIMEOUT
+    })
+    await flushPromises()
+
+    fastRelay.emitEose()
+    expect(oneose).toHaveBeenCalledTimes(1)
+    expect(oneose).toHaveBeenLastCalledWith(false)
+
+    await vi.advanceTimersByTimeAsync(RELAY_QUERY_EOSE_GRACE_TIMEOUT - 1)
+    expect(oneose).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(oneose).toHaveBeenCalledTimes(2)
+    expect(oneose).toHaveBeenLastCalledWith(true)
+
+    // Advancing past the full 10s deadline must not emit again.
+    await vi.advanceTimersByTimeAsync(RELAY_SUBSCRIPTION_EOSE_TIMEOUT)
+    expect(oneose).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not start eoseGraceTimeout when a relay fails to connect or settles disconnected', async () => {
+    const pool = new FakePool()
+    const disconnectedRelay = new FakeRelay('wss://dead.example')
+    disconnectedRelay.connected = false
+    const slowRelay = new FakeRelay('wss://slow.example')
+    pool.relays.set(disconnectedRelay.url, disconnectedRelay)
+    pool.relays.set(slowRelay.url, slowRelay)
+
+    const oneose = vi.fn()
+    subscribeRelays(pool, [disconnectedRelay.url, slowRelay.url], [{}], {
+      oneose,
+      eoseGraceTimeout: RELAY_QUERY_EOSE_GRACE_TIMEOUT
+    })
+    await flushPromises()
+
+    // Simulate ManagedRelay.failSubscriptions settling a disconnected relay.
+    disconnectedRelay.emitEose()
+    expect(oneose).toHaveBeenCalledWith(false)
+
+    await vi.advanceTimersByTimeAsync(RELAY_QUERY_EOSE_GRACE_TIMEOUT + 1_000)
+    expect(oneose).toHaveBeenCalledTimes(1)
+
+    slowRelay.emitEose()
+    expect(oneose).toHaveBeenCalledTimes(2)
+    expect(oneose).toHaveBeenLastCalledWith(true)
   })
 })
 
