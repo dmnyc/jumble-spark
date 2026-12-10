@@ -1,24 +1,13 @@
-import { ExtendedKind } from '@/constants'
-import { compareEvents, getEventAuthorPubkey } from '@/lib/event'
+import { compareEvents, getEventAuthorPubkey, sortEventsDesc } from '@/lib/event'
+import { getNotificationSubscriptionFilters } from '@/lib/notification'
 import { getDefaultRelayUrls } from '@/lib/relay'
 import { mergeTimelines } from '@/lib/timeline'
-import { kinds, NostrEvent } from 'nostr-tools'
+import { NostrEvent } from 'nostr-tools'
 import client from './client.service'
 import stuffStatsService from './stuff-stats.service'
 import threadService from './thread.service'
 
-export const NOTIFICATION_KINDS = [
-  kinds.ShortTextNote,
-  kinds.Repost,
-  kinds.GenericRepost,
-  kinds.Reaction,
-  kinds.Zap,
-  kinds.Highlights,
-  ExtendedKind.COMMENT,
-  ExtendedKind.POLL_RESPONSE,
-  ExtendedKind.VOICE_COMMENT,
-  ExtendedKind.POLL
-]
+export { NOTIFICATION_KINDS } from '@/lib/notification'
 
 const SUBSCRIPTION_LIMIT = 100
 
@@ -152,16 +141,16 @@ class NotificationService {
     this.initialLoading = true
     this.emitLoadingChanged()
 
-    const filter = {
-      '#p': [pubkey],
-      kinds: NOTIFICATION_KINDS,
+    const filters = getNotificationSubscriptionFilters(pubkey).map((filter) => ({
+      ...filter,
       limit: SUBSCRIPTION_LIMIT
-    }
+    }))
 
     let initialStoredEvents: NostrEvent[] = []
     try {
-      const stored = (await client.getEventsFromIndexed(filter)).filter(
-        (evt) => getEventAuthorPubkey(evt) !== pubkey
+      const cached = await client.getEventsFromIndexed(filters, SUBSCRIPTION_LIMIT)
+      const stored = sortEventsDesc(
+        cached.filter((event) => getEventAuthorPubkey(event) !== pubkey)
       )
       if (this.currentPubkey === pubkey && stored.length > 0) {
         initialStoredEvents = stored
@@ -183,17 +172,14 @@ class NotificationService {
     if (this.currentPubkey !== pubkey) return
 
     const { closer, timelineKey } = await client.subscribeTimeline(
-      [{ urls: relays, filter }],
+      filters.map((filter) => ({ urls: relays, filter })),
       {
         onEvents: (events, eosed) => {
           if (this.currentPubkey !== pubkey) return
           const filteredEvents = events.filter((evt) => getEventAuthorPubkey(evt) !== pubkey)
           if (eosed) {
             this.events = this.mergeWithStored(filteredEvents, initialStoredEvents)
-            this.until =
-              filteredEvents.length > 0
-                ? filteredEvents[filteredEvents.length - 1].created_at - 1
-                : undefined
+            this.until = events.length > 0 ? events[events.length - 1].created_at - 1 : undefined
             this.initialLoading = false
             threadService.addRepliesToThread(filteredEvents)
             stuffStatsService.updateStuffStatsByEvents(filteredEvents)
@@ -201,7 +187,7 @@ class NotificationService {
             this.emitDataChanged()
           } else if (filteredEvents.length > 0) {
             this.events = this.mergeWithStored(filteredEvents, initialStoredEvents)
-            this.until = filteredEvents[filteredEvents.length - 1].created_at - 1
+            this.until = events[events.length - 1].created_at - 1
             threadService.addRepliesToThread(filteredEvents)
             stuffStatsService.updateStuffStatsByEvents(filteredEvents)
             this.emitDataChanged()

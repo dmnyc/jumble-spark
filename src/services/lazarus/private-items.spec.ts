@@ -1,4 +1,4 @@
-import { bytesToHex } from '@noble/hashes/utils'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { generateSecretKey, getPublicKey, nip04, nip44 } from 'nostr-tools'
 import { describe, expect, it } from 'vitest'
 import {

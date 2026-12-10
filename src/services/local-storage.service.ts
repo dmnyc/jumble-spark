@@ -16,8 +16,10 @@ import {
   StorageKey,
   TPrimaryColor
 } from '@/constants'
-import { isSameAccount } from '@/lib/account'
-import { getElectronBridge, isElectron } from '@/lib/platform'
+import { getAccountMigrationPriority, isSameAccount } from '@/lib/account'
+import { getNativeStorageBridge } from '@/lib/native-storage'
+import { isAndroid } from '@/lib/platform'
+import { supportsDirectMessages } from '@/lib/platform-capabilities'
 import { randomString } from '@/lib/random'
 import { isTorBrowser } from '@/lib/utils'
 import {
@@ -74,6 +76,10 @@ class LocalStorageService {
   private showWalletInSidebar: boolean = true
   private primaryColor: TPrimaryColor = 'DEFAULT'
   private enableSingleColumnLayout: boolean = true
+  private showFeedTopics: boolean = true
+  private showFeedPopularNotes: boolean = true
+  private enableDm: boolean = false
+  private useNip22Replies: boolean = false
   private faviconUrlTemplate: string = DEFAULT_FAVICON_URL_TEMPLATE
   private filterOutOnionRelays: boolean = !isTorBrowser()
   private allowInsecureConnection: boolean = false
@@ -100,8 +106,8 @@ class LocalStorageService {
   private nsecByPubkey: Record<string, string> = {}
   private ncryptsecByPubkey: Record<string, string> = {}
   private bunkerClientSecretByPubkey: Record<string, string> = {}
-  // True when secrets persist via main-process safeStorage (Electron) instead of localStorage.
-  private secretsViaIpc = false
+  // True when secrets persist via a native encrypted store instead of localStorage.
+  private secretsViaNativeStorage = !!getNativeStorageBridge()
   private secretsWriteBlocked = false
   private secretsHydrated = false
   private secretsWriteChain: Promise<void> = Promise.resolve()
@@ -110,6 +116,10 @@ class LocalStorageService {
   private dmBackwardCursorMap: Record<string, number> = {}
   private processedSyncRequestIds: TProcessedSyncRequestIdMap = {}
   private disableNotificationSync: boolean = false
+  private systemNotificationsEnabled: boolean = false
+  private systemGeneralNotificationsEnabled: boolean = true
+  private systemDmNotificationsEnabled: boolean = true
+  private systemNotificationsPrompted: boolean = false
 
   constructor() {
     if (!LocalStorageService.instance) {
@@ -390,6 +400,13 @@ class LocalStorageService {
 
     this.enableSingleColumnLayout =
       window.localStorage.getItem(StorageKey.ENABLE_SINGLE_COLUMN_LAYOUT) !== 'false'
+    this.showFeedTopics = window.localStorage.getItem(StorageKey.SHOW_FEED_TOPICS) !== 'false'
+    this.showFeedPopularNotes =
+      window.localStorage.getItem(StorageKey.SHOW_FEED_POPULAR_NOTES) !== 'false'
+
+    this.enableDm =
+      supportsDirectMessages() && window.localStorage.getItem(StorageKey.ENABLE_DM) === 'true'
+    this.useNip22Replies = window.localStorage.getItem(StorageKey.USE_NIP22_REPLIES) === 'true'
 
     this.faviconUrlTemplate =
       window.localStorage.getItem(StorageKey.FAVICON_URL_TEMPLATE) ?? DEFAULT_FAVICON_URL_TEMPLATE
@@ -600,6 +617,18 @@ class LocalStorageService {
     this.disableNotificationSync =
       window.localStorage.getItem(StorageKey.DISABLE_NOTIFICATION_SYNC) === 'true'
 
+    this.systemNotificationsEnabled =
+      window.localStorage.getItem(StorageKey.SYSTEM_NOTIFICATIONS_ENABLED) === 'true'
+
+    this.systemGeneralNotificationsEnabled =
+      window.localStorage.getItem(StorageKey.SYSTEM_GENERAL_NOTIFICATIONS_ENABLED) !== 'false'
+
+    this.systemDmNotificationsEnabled =
+      window.localStorage.getItem(StorageKey.SYSTEM_DM_NOTIFICATIONS_ENABLED) !== 'false'
+
+    this.systemNotificationsPrompted =
+      window.localStorage.getItem(StorageKey.SYSTEM_NOTIFICATIONS_PROMPTED) === 'true'
+
     // Clean up deprecated data
     window.localStorage.removeItem(StorageKey.PINNED_PUBKEYS)
     window.localStorage.removeItem(StorageKey.ACCOUNT_PROFILE_EVENT_MAP)
@@ -635,6 +664,18 @@ class LocalStorageService {
         this.processedSyncRequestIds = this.parseProcessedSyncRequestIds(event.newValue)
         break
       }
+      case StorageKey.SYSTEM_NOTIFICATIONS_ENABLED:
+        this.systemNotificationsEnabled = event.newValue === 'true'
+        break
+      case StorageKey.SYSTEM_GENERAL_NOTIFICATIONS_ENABLED:
+        this.systemGeneralNotificationsEnabled = event.newValue !== 'false'
+        break
+      case StorageKey.SYSTEM_DM_NOTIFICATIONS_ENABLED:
+        this.systemDmNotificationsEnabled = event.newValue !== 'false'
+        break
+      case StorageKey.SYSTEM_NOTIFICATIONS_PROMPTED:
+        this.systemNotificationsPrompted = event.newValue === 'true'
+        break
     }
   }
 
@@ -724,21 +765,23 @@ class LocalStorageService {
 
   /**
    * Hydrate sensitive fields from secure storage. Must be awaited once at
-   * boot, before any code reads/writes secrets. In Web mode this is a no-op;
-   * in Electron mode it loads the encrypted secrets bundle from the main
-   * process via safeStorage.
+   * boot, before any code reads/writes secrets. Migrate saved login methods only
+   * after loading the encrypted bundle in native apps (inline secrets on web).
    */
   async hydrate(): Promise<void> {
     if (this.secretsHydrated) return
-    this.secretsHydrated = true
+    const bridge = getNativeStorageBridge()
+    if (!bridge) {
+      this.secretsHydrated = true
+      this.migrateAccounts()
+      return
+    }
+    // Native apps must never fall back to writing secrets into localStorage,
+    // even when secure storage is temporarily unavailable.
+    this.secretsViaNativeStorage = true
 
-    const bridge = getElectronBridge()
-    if (!isElectron() || !bridge) return
-    // Electron must never fall back to writing secrets into localStorage,
-    // even when safeStorage is temporarily unavailable.
-    this.secretsViaIpc = true
-
-    let available = false
+    let hadPersistedClientKey = false
+    let available: boolean
     try {
       available = await bridge.secrets.isAvailable()
     } catch {
@@ -748,13 +791,12 @@ class LocalStorageService {
     if (available) {
       try {
         const bundle = await bridge.secrets.load()
-        const hadPersistedClientKey = 'clientKeyPrivkey' in bundle
+        hadPersistedClientKey = 'clientKeyPrivkey' in bundle
         this.nsecByPubkey = { ...(bundle.nsec ?? {}) }
         this.ncryptsecByPubkey = { ...(bundle.ncryptsec ?? {}) }
         this.bunkerClientSecretByPubkey = { ...(bundle.bunkerClientSecretKey ?? {}) }
         this.encryptionKeyPrivkeyMap = { ...(bundle.encryptionKeyPrivkey ?? {}) }
         this.retiredEncryptionKeyMap = { ...(bundle.retiredEncryptionKeyPrivkey ?? {}) }
-        if (hadPersistedClientKey) this.queueSecretsSave()
       } catch (err) {
         this.secretsWriteBlocked = true
         console.error('[storage] failed to load encrypted secrets:', err)
@@ -762,9 +804,18 @@ class LocalStorageService {
     } else {
       this.secretsWriteBlocked = true
       console.warn(
-        '[storage] safeStorage not available — secrets stay in-memory and will be lost on quit'
+        '[storage] secure storage not available — secrets stay in-memory and will be lost on quit'
       )
     }
+
+    if (isAndroid() && this.secretsWriteBlocked) {
+      throw new Error('Android secure storage could not be opened')
+    }
+
+    this.secretsHydrated = true
+    // Do not choose a winner or discard credentials until the secure store is readable.
+    if (!this.secretsWriteBlocked) this.migrateAccounts()
+    if (hadPersistedClientKey) this.queueSecretsSave()
 
     // Defensive cleanup: scrub any plaintext that lingered in localStorage.
     window.localStorage.removeItem(StorageKey.ENCRYPTION_KEY_PRIVKEY_MAP)
@@ -784,20 +835,16 @@ class LocalStorageService {
    * array (and currentAccount) and into per-pubkey maps. Idempotent.
    */
   private peelInlineSecrets() {
-    for (const act of this.accounts) {
+    const accounts = this.currentAccount ? [...this.accounts, this.currentAccount] : this.accounts
+    for (const act of accounts) {
       if (act.nsec) this.nsecByPubkey[act.pubkey] = act.nsec
       if (act.ncryptsec) this.ncryptsecByPubkey[act.pubkey] = act.ncryptsec
       if (act.bunkerClientSecretKey) {
         this.bunkerClientSecretByPubkey[act.pubkey] = act.bunkerClientSecretKey
       }
-    }
-    if (this.currentAccount) {
-      const act = this.currentAccount
-      if (act.nsec) this.nsecByPubkey[act.pubkey] = act.nsec
-      if (act.ncryptsec) this.ncryptsecByPubkey[act.pubkey] = act.ncryptsec
-      if (act.bunkerClientSecretKey) {
-        this.bunkerClientSecretByPubkey[act.pubkey] = act.bunkerClientSecretKey
-      }
+      delete act.nsec
+      delete act.ncryptsec
+      delete act.bunkerClientSecretKey
     }
   }
 
@@ -816,9 +863,9 @@ class LocalStorageService {
     }
   }
 
-  /** Shape an account for persistence: web inlines secrets, electron strips. */
+  /** Shape an account for persistence: web inlines secrets, native apps strip them. */
   private serializeAccount(account: TAccount): TAccount {
-    if (this.secretsViaIpc) {
+    if (this.secretsViaNativeStorage) {
       const stripped: TAccount = { ...account }
       delete stripped.nsec
       delete stripped.ncryptsec
@@ -848,7 +895,7 @@ class LocalStorageService {
   }
 
   private persistEncryptionKeyMap() {
-    if (this.secretsViaIpc) {
+    if (this.secretsViaNativeStorage) {
       this.queueSecretsSave()
     } else {
       window.localStorage.setItem(
@@ -859,7 +906,7 @@ class LocalStorageService {
   }
 
   private persistRetiredEncryptionKeyMap() {
-    if (this.secretsViaIpc) {
+    if (this.secretsViaNativeStorage) {
       this.queueSecretsSave()
     } else {
       window.localStorage.setItem(
@@ -870,8 +917,8 @@ class LocalStorageService {
   }
 
   private queueSecretsSave() {
-    if (this.secretsWriteBlocked) return
-    const bridge = getElectronBridge()
+    if (!this.secretsHydrated || this.secretsWriteBlocked) return
+    const bridge = getNativeStorageBridge()
     if (!bridge) return
     const snapshot = {
       nsec: { ...this.nsecByPubkey },
@@ -916,6 +963,62 @@ class LocalStorageService {
     return this.bunkerClientSecretByPubkey[pubkey]
   }
 
+  private migrateAccounts() {
+    const snapshot = () =>
+      JSON.stringify([
+        this.accounts,
+        this.currentAccount,
+        this.nsecByPubkey,
+        this.ncryptsecByPubkey,
+        this.bunkerClientSecretByPubkey
+      ])
+    const previous = snapshot()
+    const winners = new Map<string, TAccount>()
+    for (const account of this.accounts) {
+      const candidate = this.hydrateAccount(account)
+      const winner = winners.get(account.pubkey)
+      if (!winner || getAccountMigrationPriority(candidate) > getAccountMigrationPriority(winner)) {
+        winners.set(account.pubkey, candidate)
+      }
+    }
+    this.accounts = Array.from(winners.values()).map((account) => {
+      const stripped = { ...account }
+      if (stripped.signerType === 'browser-nsec' && stripped.nsec) stripped.signerType = 'nsec'
+      delete stripped.nsec
+      delete stripped.ncryptsec
+      delete stripped.bunkerClientSecretKey
+      return stripped
+    })
+    if (this.currentAccount) {
+      this.currentAccount =
+        this.accounts.find((act) => act.pubkey === this.currentAccount?.pubkey) ??
+        this.currentAccount
+    }
+    for (const account of this.accounts) {
+      // An incomplete legacy record must not destroy credentials we cannot classify.
+      if (getAccountMigrationPriority(this.hydrateAccount(account)) > 0) {
+        this.clearUnusedAccountSecrets(account.pubkey)
+      }
+    }
+    if (snapshot() === previous) return
+    this.persistCurrentAccountToLocalStorage()
+    this.persistAccountsToLocalStorage()
+    if (this.secretsViaNativeStorage) this.queueSecretsSave()
+  }
+
+  private clearUnusedAccountSecrets(pubkey: string) {
+    const remaining = this.accounts.filter((act) => act.pubkey === pubkey)
+    if (!remaining.some((act) => act.signerType === 'nsec' || act.signerType === 'browser-nsec')) {
+      delete this.nsecByPubkey[pubkey]
+    }
+    if (!remaining.some((act) => act.signerType === 'ncryptsec')) {
+      delete this.ncryptsecByPubkey[pubkey]
+    }
+    if (!remaining.some((act) => act.signerType === 'bunker')) {
+      delete this.bunkerClientSecretByPubkey[pubkey]
+    }
+  }
+
   addAccount(account: TAccount) {
     if (account.nsec) this.nsecByPubkey[account.pubkey] = account.nsec
     if (account.ncryptsec) this.ncryptsecByPubkey[account.pubkey] = account.ncryptsec
@@ -929,33 +1032,39 @@ class LocalStorageService {
     delete stripped.ncryptsec
     delete stripped.bunkerClientSecretKey
 
-    const index = this.accounts.findIndex((act) => isSameAccount(act, account))
+    const index = this.accounts.findIndex((act) => act.pubkey === account.pubkey)
     if (index !== -1) {
       this.accounts[index] = stripped
     } else {
       this.accounts.push(stripped)
     }
+    this.accounts = this.accounts.filter((act) => act.pubkey !== account.pubkey || act === stripped)
+    if (this.currentAccount?.pubkey === account.pubkey) this.currentAccount = stripped
+    this.clearUnusedAccountSecrets(account.pubkey)
+    this.persistCurrentAccountToLocalStorage()
     this.persistAccountsToLocalStorage()
-    if (this.secretsViaIpc) this.queueSecretsSave()
+    if (this.secretsViaNativeStorage) this.queueSecretsSave()
     return this.getAccounts()
   }
 
   removeAccount(account: TAccount) {
+    if (!this.accounts.some((act) => isSameAccount(act, account))) return this.getAccounts()
     this.accounts = this.accounts.filter((act) => !isSameAccount(act, account))
     if (isSameAccount(this.currentAccount, account)) {
       this.currentAccount = null
-      this.persistCurrentAccountToLocalStorage()
     }
-    delete this.nsecByPubkey[account.pubkey]
-    delete this.ncryptsecByPubkey[account.pubkey]
-    delete this.bunkerClientSecretByPubkey[account.pubkey]
+    this.clearUnusedAccountSecrets(account.pubkey)
+    // The web snapshot can also carry credentials from other login methods.
+    this.persistCurrentAccountToLocalStorage()
     this.persistAccountsToLocalStorage()
-    if (this.secretsViaIpc) this.queueSecretsSave()
+    if (this.secretsViaNativeStorage) this.queueSecretsSave()
     return this.getAccounts()
   }
 
   switchAccount(account: TAccount | null) {
     if (!account) {
+      this.currentAccount = null
+      this.persistCurrentAccountToLocalStorage()
       return
     }
     const act = this.accounts.find((a) => isSameAccount(a, account))
@@ -1225,6 +1334,42 @@ class LocalStorageService {
   setEnableSingleColumnLayout(enable: boolean) {
     this.enableSingleColumnLayout = enable
     window.localStorage.setItem(StorageKey.ENABLE_SINGLE_COLUMN_LAYOUT, enable.toString())
+  }
+
+  getEnableDm() {
+    return supportsDirectMessages() && this.enableDm
+  }
+
+  getShowFeedTopics() {
+    return this.showFeedTopics
+  }
+
+  setShowFeedTopics(show: boolean) {
+    this.showFeedTopics = show
+    window.localStorage.setItem(StorageKey.SHOW_FEED_TOPICS, show.toString())
+  }
+
+  getShowFeedPopularNotes() {
+    return this.showFeedPopularNotes
+  }
+
+  setShowFeedPopularNotes(show: boolean) {
+    this.showFeedPopularNotes = show
+    window.localStorage.setItem(StorageKey.SHOW_FEED_POPULAR_NOTES, show.toString())
+  }
+
+  setEnableDm(enable: boolean) {
+    this.enableDm = supportsDirectMessages() && enable
+    window.localStorage.setItem(StorageKey.ENABLE_DM, this.enableDm.toString())
+  }
+
+  getUseNip22Replies() {
+    return this.useNip22Replies
+  }
+
+  setUseNip22Replies(use: boolean) {
+    this.useNip22Replies = use
+    window.localStorage.setItem(StorageKey.USE_NIP22_REPLIES, use.toString())
   }
 
   getFaviconUrlTemplate() {
@@ -1568,6 +1713,43 @@ class LocalStorageService {
   setDisableNotificationSync(disable: boolean) {
     this.disableNotificationSync = disable
     window.localStorage.setItem(StorageKey.DISABLE_NOTIFICATION_SYNC, disable.toString())
+  }
+
+  getSystemNotificationsEnabled() {
+    return this.systemNotificationsEnabled
+  }
+
+  setSystemNotificationsEnabled(enabled: boolean) {
+    this.systemNotificationsEnabled = enabled
+    window.localStorage.setItem(StorageKey.SYSTEM_NOTIFICATIONS_ENABLED, enabled.toString())
+    window.dispatchEvent(new Event('system-notification-settings-change'))
+  }
+
+  getSystemGeneralNotificationsEnabled() {
+    return this.systemGeneralNotificationsEnabled
+  }
+
+  setSystemGeneralNotificationsEnabled(enabled: boolean) {
+    this.systemGeneralNotificationsEnabled = enabled
+    window.localStorage.setItem(StorageKey.SYSTEM_GENERAL_NOTIFICATIONS_ENABLED, enabled.toString())
+  }
+
+  getSystemDmNotificationsEnabled() {
+    return this.systemDmNotificationsEnabled
+  }
+
+  setSystemDmNotificationsEnabled(enabled: boolean) {
+    this.systemDmNotificationsEnabled = enabled
+    window.localStorage.setItem(StorageKey.SYSTEM_DM_NOTIFICATIONS_ENABLED, enabled.toString())
+  }
+
+  getSystemNotificationsPrompted() {
+    return this.systemNotificationsPrompted
+  }
+
+  setSystemNotificationsPrompted(prompted: boolean) {
+    this.systemNotificationsPrompted = prompted
+    window.localStorage.setItem(StorageKey.SYSTEM_NOTIFICATIONS_PROMPTED, prompted.toString())
   }
 }
 

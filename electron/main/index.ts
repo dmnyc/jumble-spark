@@ -1,16 +1,7 @@
 import 'websocket-polyfill'
 
-import {
-  app,
-  BrowserWindow,
-  nativeTheme,
-  net,
-  protocol,
-  safeStorage,
-  session,
-  shell
-} from 'electron'
-import { existsSync, statSync } from 'node:fs'
+import { app, BrowserWindow, nativeTheme, net, protocol, session, shell } from 'electron'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { registerIpcHandlers, unregisterIpcHandlers } from './ipc.js'
@@ -22,6 +13,7 @@ import { isRendererFrameUrl } from './renderer-frame.js'
 import { RendererStorageStore } from './renderer-storage-store.js'
 import { SecretsStore } from './secrets-store.js'
 import { MigratingStoreCrypto, SafeStorageCrypto } from './store-crypto.js'
+import { ElectronSystemNotificationService } from './system-notification.js'
 import { Updater } from './updater.js'
 import { attachWindowStatePersistence, loadWindowState } from './window-state.js'
 
@@ -62,6 +54,16 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
+// Keep development sessions and their single-instance lock separate from the
+// installed app. Configure this before acquiring the lock or opening any store.
+if (!app.isPackaged) {
+  const devUserData = path.join(app.getPath('appData'), 'jumble-dev')
+  mkdirSync(devUserData, { recursive: true })
+  app.setName('Jumble Dev')
+  app.setPath('userData', devUserData)
+  app.setPath('sessionData', devUserData)
+}
+
 let win: BrowserWindow | null = null
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 const manager = new RelayManager()
@@ -78,7 +80,8 @@ let rendererStorage: RendererStorageStore | null = null
 // Flatpak/Flathub, so the app-level updater should stay disabled there.
 const isFlatpak =
   process.env.FLATPAK_ID === 'com.codytseng.jumble' || process.env.container === 'flatpak'
-const updater = new Updater(app.isPackaged && !isFlatpak)
+const systemNotification = new ElectronSystemNotificationService()
+const updater = new Updater(app.isPackaged && !isFlatpak, systemNotification)
 // Tiny http://127.0.0.1 server that hosts the YouTube IFrame shim page so
 // embedded YT players have an http(s) parent origin (the SPA itself runs on
 // app://, which YT rejects with player error 153).
@@ -105,6 +108,10 @@ function createWindow() {
       sandbox: true
     }
   })
+
+  if (process.platform === 'linux' || process.platform === 'win32') {
+    win.removeMenu()
+  }
 
   win.once('ready-to-show', () => {
     if (savedState.isMaximized) {
@@ -147,7 +154,7 @@ function registerAppProtocol() {
     if (!insideRoot) {
       return new Response('Forbidden', { status: 403 })
     }
-    let isFile = false
+    let isFile: boolean
     try {
       isFile = existsSync(filePath) && statSync(filePath).isFile()
     } catch {
@@ -180,15 +187,17 @@ if (!gotSingleInstanceLock) {
       rendererOrigin = APP_ORIGIN
     }
 
-    const usePasswordBackend =
-      (await passwordCrypto.hasParams()) || !safeStorage.isEncryptionAvailable()
-    const storeCrypto = usePasswordBackend
-      ? safeStorage.isEncryptionAvailable()
-        ? // Existing files may still be safeStorage-encrypted; read both
-          // formats and converge to password format on the next save.
-          new MigratingStoreCrypto(passwordCrypto, new SafeStorageCrypto())
-        : passwordCrypto
-      : new SafeStorageCrypto()
+    const [hasPassword, safeStorageCrypto] = await Promise.all([
+      passwordCrypto.hasParams(),
+      SafeStorageCrypto.create()
+    ])
+    // Read both formats when there is already a password and the keychain is
+    // available. Subsequent saves use the password format.
+    const storeCrypto = safeStorageCrypto
+      ? hasPassword
+        ? new MigratingStoreCrypto(passwordCrypto, safeStorageCrypto)
+        : safeStorageCrypto
+      : passwordCrypto
     secrets = new SecretsStore(storeCrypto)
     rendererStorage = new RendererStorageStore(storeCrypto)
 
@@ -231,11 +240,12 @@ if (!gotSingleInstanceLock) {
       pomegranateAuthServer,
       rendererStorage,
       {
-        backend: usePasswordBackend ? 'password' : 'safeStorage',
+        backend: storeCrypto === safeStorageCrypto ? 'safeStorage' : 'password',
         passwordCrypto,
         secrets,
         rendererStorage
-      }
+      },
+      systemNotification
     )
     createWindow()
     updater.start()

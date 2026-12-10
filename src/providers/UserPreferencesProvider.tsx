@@ -23,6 +23,18 @@ type TUserPreferencesContext = {
   enableSingleColumnLayout: boolean
   updateEnableSingleColumnLayout: (enable: boolean) => void
 
+  showFeedTopics: boolean
+  updateShowFeedTopics: (show: boolean) => void
+
+  showFeedPopularNotes: boolean
+  updateShowFeedPopularNotes: (show: boolean) => void
+
+  enableDm: boolean
+  updateEnableDm: (enable: boolean) => void
+
+  useNip22Replies: boolean
+  updateUseNip22Replies: (use: boolean) => void
+
   quickReaction: boolean
   updateQuickReaction: (enable: boolean) => void
 
@@ -61,6 +73,12 @@ export function UserPreferencesProvider({ children }: { children: React.ReactNod
   const [enableSingleColumnLayout, setEnableSingleColumnLayout] = useState(
     storage.getEnableSingleColumnLayout()
   )
+  const [enableDm, setEnableDm] = useState(storage.getEnableDm())
+  const [showFeedTopics, setShowFeedTopics] = useState(storage.getShowFeedTopics())
+  const [showFeedPopularNotes, setShowFeedPopularNotes] = useState(
+    storage.getShowFeedPopularNotes()
+  )
+  const [useNip22Replies, setUseNip22Replies] = useState(storage.getUseNip22Replies())
   const [quickReaction, setQuickReaction] = useState(storage.getQuickReaction())
   const [quickReactionEmoji, setQuickReactionEmoji] = useState(storage.getQuickReactionEmoji())
 
@@ -105,6 +123,26 @@ export function UserPreferencesProvider({ children }: { children: React.ReactNod
     storage.setEnableSingleColumnLayout(enable)
   }
 
+  const updateEnableDm = (enable: boolean) => {
+    storage.setEnableDm(enable)
+    setEnableDm(storage.getEnableDm())
+  }
+
+  const updateShowFeedTopics = (show: boolean) => {
+    setShowFeedTopics(show)
+    storage.setShowFeedTopics(show)
+  }
+
+  const updateShowFeedPopularNotes = (show: boolean) => {
+    setShowFeedPopularNotes(show)
+    storage.setShowFeedPopularNotes(show)
+  }
+
+  const updateUseNip22Replies = (use: boolean) => {
+    setUseNip22Replies(use)
+    storage.setUseNip22Replies(use)
+  }
+
   const updateQuickReaction = (enable: boolean) => {
     setQuickReaction(enable)
     storage.setQuickReaction(enable)
@@ -146,6 +184,14 @@ export function UserPreferencesProvider({ children }: { children: React.ReactNod
         updateShowWalletInSidebar,
         enableSingleColumnLayout: isSmallScreen ? true : enableSingleColumnLayout,
         updateEnableSingleColumnLayout,
+        showFeedTopics,
+        updateShowFeedTopics,
+        showFeedPopularNotes,
+        updateShowFeedPopularNotes,
+        enableDm,
+        updateEnableDm,
+        useNip22Replies,
+        updateUseNip22Replies,
         quickReaction,
         updateQuickReaction,
         quickReactionEmoji,

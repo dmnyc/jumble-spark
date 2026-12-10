@@ -13,7 +13,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import storage from '@/services/local-storage.service'
 import { TLongFormDraft } from '@/types/long-form-draft'
-import { CircleHelp, Loader } from 'lucide-react'
+import { CircleHelp } from 'lucide-react'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Event } from 'nostr-tools'
@@ -23,7 +23,6 @@ import { useTranslation } from 'react-i18next'
 export default function PublishSettings({
   draft,
   setDraft,
-  publishing,
   editEvent,
   articleMentions,
   open,
@@ -33,7 +32,6 @@ export default function PublishSettings({
 }: {
   draft: TLongFormDraft
   setDraft: Dispatch<SetStateAction<TLongFormDraft>>
-  publishing: boolean
   editEvent?: Event
   articleMentions: {
     potentialMentions: string[]
@@ -72,15 +70,15 @@ export default function PublishSettings({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(90dvh,42rem)] max-w-md gap-0 overflow-hidden p-0">
+      <DialogContent
+        className="max-h-[min(90dvh,42rem)] max-w-md"
+        bodyClassName="gap-0 overflow-hidden p-0"
+      >
         <DialogHeader className="border-b px-5 py-4 pe-14">
           <DialogTitle>{t('Post settings')}</DialogTitle>
           <DialogDescription>{t('Review your post settings before publishing.')}</DialogDescription>
         </DialogHeader>
-        <fieldset
-          disabled={publishing}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-        >
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="space-y-3 border-b px-4 py-4">
             <div className="flex min-w-0 items-center justify-between gap-3">
               <span className="text-sm font-medium">{t('Relays')}</span>
@@ -97,10 +95,12 @@ export default function PublishSettings({
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-sm font-medium">{t('Mentions')}</span>
-              <MentionPicker compact {...articleMentions} />
-            </div>
+            {articleMentions.potentialMentions.length > 0 && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-medium">{t('Mentions')}</span>
+                <MentionPicker compact {...articleMentions} />
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-1">
                 <Label htmlFor={protectedId}>{t('Protected')}</Label>
@@ -135,7 +135,7 @@ export default function PublishSettings({
           </div>
           <div className="px-4 py-4">
             <PostOptions
-              posting={publishing}
+              posting={false}
               show
               addClientTag={addClientTag}
               setAddClientTag={setter('addClientTag', addClientTag)}
@@ -145,21 +145,16 @@ export default function PublishSettings({
               setMinPow={setter('minPow', minPow)}
             />
           </div>
-        </fieldset>
+        </div>
         <DialogFooter className="border-t px-5 py-4">
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={publishing}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('Cancel')}
           </Button>
           <Button
             onClick={onPublish}
-            disabled={
-              publishing ||
-              mentionsLoading ||
-              (isProtectedEvent && !draft.additionalRelayUrls?.length)
-            }
+            disabled={mentionsLoading || (isProtectedEvent && !draft.additionalRelayUrls?.length)}
           >
-            {publishing && <Loader className="animate-spin" />}
-            {publishing ? t('Publishing...') : t('Publish')}
+            {t('Publish')}
           </Button>
         </DialogFooter>
       </DialogContent>

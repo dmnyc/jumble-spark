@@ -9,7 +9,7 @@ import {
   isReplaceableEvent
 } from '@/lib/event'
 import { getZapInfoFromEvent } from '@/lib/event-metadata'
-import { getInteractionRelayUrls } from '@/lib/relay'
+import { getDefaultRelayUrls, getInteractionRelayUrls, mergeRelayUrls } from '@/lib/relay'
 import { getEmojiInfosFromEmojiTags, tagNameEquals } from '@/lib/tag'
 import client from '@/services/client.service'
 import lightning from '@/services/lightning.service'
@@ -40,11 +40,14 @@ export type TStuffStats = {
   updatedAt?: number
 }
 
+const relayCursors = Symbol('relayCursors')
+type TCachedStuffStats = Partial<TStuffStats> & {
+  [relayCursors]?: Map<string, { filterKey: string; since: number }>
+}
+
 class StuffStatsService {
   static instance: StuffStatsService
-  private stuffStatsMap = new BoundedMap<string, Partial<TStuffStats>>({ maxSize: 2_000 })
-  private fetchedRelaysMap = new BoundedMap<string, Set<string>>({ maxSize: 2_000 })
-  private inFlightFetches = new Map<string, Promise<Partial<TStuffStats>>>()
+  private stuffStatsMap = new BoundedMap<string, TCachedStuffStats>({ maxSize: 2_000 })
   private stuffStatsSubscribers = new Map<string, Set<() => void>>()
 
   constructor() {
@@ -54,34 +57,15 @@ class StuffStatsService {
     return StuffStatsService.instance
   }
 
-  fetchStuffStats(stuff: Event | string, pubkey?: string | null): Promise<Partial<TStuffStats>> {
-    const key = typeof stuff === 'string' ? stuff : getEventKey(stuff)
-    const inFlightKey = `${key}:${pubkey ?? ''}`
-    const existing = this.inFlightFetches.get(inFlightKey)
-    if (existing) {
-      return existing
-    }
-
-    const promise = this._fetchStuffStats(stuff, key, pubkey).finally(() => {
-      if (this.inFlightFetches.get(inFlightKey) === promise) {
-        this.inFlightFetches.delete(inFlightKey)
-      }
-    })
-    this.inFlightFetches.set(inFlightKey, promise)
-    return promise
-  }
-
-  private async _fetchStuffStats(
+  async fetchStuffStats(
     stuff: Event | string,
-    key: string,
     pubkey?: string | null
   ): Promise<Partial<TStuffStats>> {
     const { event, externalContent } =
       typeof stuff === 'string'
         ? { event: undefined, externalContent: stuff }
         : { event: stuff, externalContent: undefined }
-    const oldStats = this.stuffStatsMap.get(key)
-    const since = oldStats?.updatedAt
+    const key = event ? getEventKey(event) : externalContent
     const authorPubkey = event ? getEventAuthorPubkey(event) : undefined
     const [relayList, authorProfile] = authorPubkey
       ? await Promise.all([client.fetchRelayList(authorPubkey), client.fetchProfile(authorPubkey)])
@@ -187,49 +171,53 @@ class StuffStatsService {
       }
     }
 
-    const seenOnRelayUrls = event ? client.getSeenEventRelayUrls(event.id) : []
-    const relays = getInteractionRelayUrls({
-      authorReadRelays: relayList?.read,
-      seenOnRelays: seenOnRelayUrls,
-      isProtected: !!(event && isProtectedEvent(event))
-    })
-
-    const fetchStartedAt = dayjs().unix()
-    const fetchedRelaySet = this.fetchedRelaysMap.get(key)
-    const previousRelays =
-      since && fetchedRelaySet ? relays.filter((url) => fetchedRelaySet.has(url)) : []
-    const newRelays =
-      since && fetchedRelaySet ? relays.filter((url) => !fetchedRelaySet.has(url)) : relays
-
-    const requests: Promise<Event[]>[] = []
-    if (newRelays.length > 0) {
-      requests.push(
-        client.fetchEvents(newRelays, filters, {
-          onevent: (evt) => {
-            this.updateStuffStatsByEvents([evt])
-          }
+    const relays = event
+      ? getInteractionRelayUrls({
+          authorReadRelays: relayList?.read ?? [],
+          seenOnRelays: client.getSeenEventRelayUrls(event.id),
+          isProtected: isProtectedEvent(event)
         })
-      )
-    }
-    if (previousRelays.length > 0 && since) {
-      const incrementalFilters = filters.map((filter) => ({ ...filter, since }))
-      requests.push(
-        client.fetchEvents(previousRelays, incrementalFilters, {
-          onevent: (evt) => {
-            this.updateStuffStatsByEvents([evt])
-          }
-        })
-      )
-    }
-    await Promise.all(requests)
+      : mergeRelayUrls(5, getDefaultRelayUrls())
 
-    const updatedFetchedRelaySet = new Set(this.fetchedRelaysMap.get(key))
-    relays.forEach((url) => updatedFetchedRelaySet.add(url))
-    this.fetchedRelaysMap.set(key, updatedFetchedRelaySet)
-    const currentStats = this.stuffStatsMap.get(key) ?? {}
+    const startedAt = dayjs().unix()
+    // The same cache item can be queried with a different event version or account.
+    const filterKey = JSON.stringify(filters)
+    const cursors = this.stuffStatsMap.get(key)?.[relayCursors]
+    const relaysBySince = new Map<number | undefined, string[]>()
+    for (const relay of relays) {
+      const cursor = cursors?.get(relay)
+      const since = cursor?.filterKey === filterKey ? cursor.since : undefined
+      const group = relaysBySince.get(since) ?? []
+      group.push(relay)
+      relaysBySince.set(since, group)
+    }
+
+    const completedRelays = new Set<string>()
+    await Promise.all(
+      Array.from(relaysBySince, ([since, urls]) =>
+        client.fetchEvents(
+          urls,
+          since === undefined ? filters : filters.map((f) => ({ ...f, since })),
+          {
+            onevent: (evt) => this.updateStuffStatsByEvents([evt]),
+            onReadComplete: (url) => completedRelays.add(url)
+          }
+        )
+      )
+    )
+
+    const currentStats = this.stuffStatsMap.get(key)
+    const nextCursors = new Map(currentStats?.[relayCursors])
+    for (const relay of completedRelays) {
+      const previous = nextCursors.get(relay)
+      if (!previous || previous.since <= startedAt) {
+        nextCursors.set(relay, { filterKey, since: startedAt })
+      }
+    }
     this.stuffStatsMap.set(key, {
       ...currentStats,
-      updatedAt: Math.max(currentStats.updatedAt ?? 0, fetchStartedAt)
+      [relayCursors]: nextCursors,
+      updatedAt: Math.max(currentStats?.updatedAt ?? 0, startedAt)
     })
     return this.stuffStatsMap.get(key) ?? {}
   }

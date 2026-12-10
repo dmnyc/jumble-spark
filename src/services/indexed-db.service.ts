@@ -1,10 +1,21 @@
 import { ExtendedKind } from '@/constants'
 import { isReplaceableEvent } from '@/lib/event'
+import { isPreferredNipCdCatalog } from '@/lib/nip-cd'
 import { tagNameEquals } from '@/lib/tag'
 import { TDmConversation, TDmMessage, TGifRecord, TRelayInfo } from '@/types'
 import { TPostDraft } from '@/types/post-draft'
+import { mergeRelayObservationRecord, RelayObservationRecord } from '@/lib/relay-observation'
 import dayjs from 'dayjs'
-import { Event, Filter, kinds, matchFilter } from 'nostr-tools'
+import { Event, Filter, kinds, matchFilters } from 'nostr-tools'
+
+export type TNipCdCatalogRecord = {
+  executor: string
+  checkedAt: number
+  complete?: boolean
+  events: Event[]
+}
+
+export const MAX_NIP_CD_CATALOGS = 128
 
 type TValue<T = any> = {
   key: string
@@ -13,7 +24,10 @@ type TValue<T = any> = {
 }
 
 const StoreNames = {
+  RELAY_OBSERVATIONS: 'relayObservations',
   PROFILE_EVENTS: 'profileEvents',
+  NIP_CD_CATALOGS: 'nipCdCatalogs',
+  NIP_CD_INSTALLED_COMMANDS: 'nipCdInstalledCommands',
   RELAY_LIST_EVENTS: 'relayListEvents',
   FOLLOW_LIST_EVENTS: 'followListEvents',
   MUTE_LIST_EVENTS: 'muteListEvents',
@@ -56,7 +70,7 @@ class IndexedDbService {
   init(): Promise<void> {
     if (!this.initPromise) {
       this.initPromise = new Promise((resolve, reject) => {
-        const request = window.indexedDB.open('jumble', 23)
+        const request = window.indexedDB.open('jumble', 26)
 
         request.onerror = (event) => {
           reject(event)
@@ -70,8 +84,20 @@ class IndexedDbService {
         request.onupgradeneeded = (event) => {
           const db = request.result
           const oldVersion = (event as IDBVersionChangeEvent).oldVersion
+          if (!db.objectStoreNames.contains(StoreNames.RELAY_OBSERVATIONS)) {
+            db.createObjectStore(StoreNames.RELAY_OBSERVATIONS, { keyPath: 'url' })
+          }
           if (!db.objectStoreNames.contains(StoreNames.PROFILE_EVENTS)) {
             db.createObjectStore(StoreNames.PROFILE_EVENTS, { keyPath: 'key' })
+          }
+          if (!db.objectStoreNames.contains(StoreNames.NIP_CD_CATALOGS)) {
+            const catalogStore = db.createObjectStore(StoreNames.NIP_CD_CATALOGS, {
+              keyPath: 'executor'
+            })
+            catalogStore.createIndex('checkedAtIndex', 'checkedAt')
+          }
+          if (!db.objectStoreNames.contains(StoreNames.NIP_CD_INSTALLED_COMMANDS)) {
+            db.createObjectStore(StoreNames.NIP_CD_INSTALLED_COMMANDS, { keyPath: 'key' })
           }
           if (!db.objectStoreNames.contains(StoreNames.RELAY_LIST_EVENTS)) {
             db.createObjectStore(StoreNames.RELAY_LIST_EVENTS, { keyPath: 'key' })
@@ -556,6 +582,55 @@ class IndexedDbService {
     })
   }
 
+  async getNipCdCatalogs(): Promise<TNipCdCatalogRecord[]> {
+    await this.initPromise
+    const db = this.db
+    if (!db) throw new Error('database not initialized')
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(StoreNames.NIP_CD_CATALOGS, 'readonly')
+      const request = transaction.objectStore(StoreNames.NIP_CD_CATALOGS).getAll()
+      request.onsuccess = () => resolve(request.result as TNipCdCatalogRecord[])
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  async putNipCdCatalog(catalog: TNipCdCatalogRecord): Promise<TNipCdCatalogRecord> {
+    await this.initPromise
+    const db = this.db
+    if (!db) throw new Error('database not initialized')
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(StoreNames.NIP_CD_CATALOGS, 'readwrite')
+      const store = transaction.objectStore(StoreNames.NIP_CD_CATALOGS)
+      let merged = catalog
+      transaction.oncomplete = () => resolve(merged)
+      transaction.onabort = () => reject(transaction.error)
+      const latest = store.get(catalog.executor)
+      latest.onsuccess = () => {
+        const previous = latest.result as TNipCdCatalogRecord | undefined
+        // Keep the newest full snapshot. Merging an older one would
+        // resurrect definitions absent from the completed read.
+        if (previous && !isPreferredNipCdCatalog(catalog, previous)) {
+          merged = previous
+          return
+        }
+        store.put(merged)
+        const count = store.count()
+        count.onsuccess = () => {
+          if (count.result <= MAX_NIP_CD_CATALOGS) return
+          let remaining = count.result - MAX_NIP_CD_CATALOGS
+          const cursor = store.index('checkedAtIndex').openCursor()
+          cursor.onsuccess = () => {
+            const record = cursor.result
+            if (!record || remaining <= 0) return
+            record.delete()
+            remaining--
+            if (remaining) record.continue()
+          }
+        }
+      }
+    })
+  }
+
   async putFollowingFavoriteRelays(pubkey: string, relays: [string, string[]][]): Promise<void> {
     await this.initPromise
     return new Promise((resolve, reject) => {
@@ -675,7 +750,11 @@ class IndexedDbService {
     })
   }
 
-  async getEvents({ limit, ...filter }: Filter): Promise<{ event: Event; relays: string[] }[]> {
+  async getEvents(
+    filter: Filter | Filter[],
+    limit = Array.isArray(filter) ? undefined : filter.limit
+  ): Promise<{ event: Event; relays: string[] }[]> {
+    const filters = Array.isArray(filter) ? filter : [filter]
     await this.initPromise
     return new Promise((resolve, reject) => {
       if (!this.db) {
@@ -686,12 +765,21 @@ class IndexedDbService {
       const index = store.index('createdAtIndex')
       const request = index.openCursor(null, 'prev')
 
-      const authorSet = filter.authors?.length ? new Set(filter.authors) : null
-      const kindSet = filter.kinds?.length ? new Set(filter.kinds) : null
-      const remainingFilter: Filter = { ...filter }
-      if (authorSet) delete remainingFilter.authors
-      if (kindSet) delete remainingFilter.kinds
-      const hasRemainingFilter = Object.keys(remainingFilter).length > 0
+      const commonAuthorSet = filters.every((f) => f.authors?.length)
+        ? new Set(filters.flatMap((f) => f.authors!))
+        : null
+      const commonKindSet = filters.every((f) => f.kinds?.length)
+        ? new Set(filters.flatMap((f) => f.kinds!))
+        : null
+      const singleFilter = filters.length === 1 ? filters[0] : null
+      const remainingSingleFilter: Filter | null = singleFilter
+        ? (() => {
+            const copy: Filter = { ...singleFilter }
+            if (commonAuthorSet) delete copy.authors
+            if (commonKindSet) delete copy.kinds
+            return Object.keys(copy).length > 0 ? copy : null
+          })()
+        : null
       const MAX_SCAN_COUNT = 3_000
 
       const results: { event: Event; relays: string[] }[] = []
@@ -702,9 +790,11 @@ class IndexedDbService {
           scanned++
           const item = cursor.value as { event: Event; relays: string[] }
           if (
-            (!authorSet || authorSet.has(item.event.pubkey)) &&
-            (!kindSet || kindSet.has(item.event.kind)) &&
-            (!hasRemainingFilter || matchFilter(remainingFilter, item.event))
+            (!commonAuthorSet || commonAuthorSet.has(item.event.pubkey)) &&
+            (!commonKindSet || commonKindSet.has(item.event.kind)) &&
+            (singleFilter
+              ? !remainingSingleFilter || matchFilters([remainingSingleFilter], item.event)
+              : matchFilters(filters, item.event))
           ) {
             results.push(item)
           }
@@ -1225,6 +1315,57 @@ class IndexedDbService {
     })
   }
 
+  async getRelayObservations(): Promise<RelayObservationRecord[]> {
+    await this.initPromise
+    return new Promise((resolve, reject) => {
+      if (!this.db) return reject(new Error('database not initialized'))
+      const transaction = this.db.transaction(StoreNames.RELAY_OBSERVATIONS, 'readonly')
+      const request = transaction.objectStore(StoreNames.RELAY_OBSERVATIONS).getAll()
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  async saveRelayObservations(deltas: RelayObservationRecord[], protectedUrls: string[]) {
+    await this.initPromise
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) return reject(new Error('database not initialized'))
+      const transaction = this.db.transaction(StoreNames.RELAY_OBSERVATIONS, 'readwrite')
+      const store = transaction.objectStore(StoreNames.RELAY_OBSERVATIONS)
+      // Merge inside the transaction: simultaneous tabs cannot overwrite each other's counts.
+      for (const delta of deltas) {
+        const request = store.get(delta.url)
+        request.onsuccess = () => {
+          const record: RelayObservationRecord = request.result ?? {
+            url: delta.url,
+            updatedAt: 0,
+            days: []
+          }
+          mergeRelayObservationRecord(record, delta)
+          store.put(record)
+        }
+      }
+      const request = store.getAll()
+      request.onsuccess = () => {
+        // Enqueue pruning after all preceding get callbacks have enqueued their writes.
+        const final = store.getAll()
+        final.onsuccess = () => {
+          const protectedSet = new Set(protectedUrls)
+          const records = (final.result as RelayObservationRecord[])
+            .filter((record) => !protectedSet.has(record.url))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000
+          records.forEach((record, index) => {
+            if (index >= 500 || record.updatedAt < cutoff) store.delete(record.url)
+          })
+        }
+      }
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+      transaction.onabort = () => reject(transaction.error)
+    })
+  }
+
   async getAllPostDrafts(): Promise<TPostDraft[]> {
     await this.initPromise
     return new Promise((resolve, reject) => {
@@ -1309,6 +1450,8 @@ class IndexedDbService {
         return StoreNames.FAVORITE_RELAYS
       case kinds.BookmarkList:
         return StoreNames.BOOKMARK_LIST_EVENTS
+      case ExtendedKind.NIP_CD_INSTALLED_COMMANDS:
+        return StoreNames.NIP_CD_INSTALLED_COMMANDS
       case kinds.UserEmojiList:
         return StoreNames.USER_EMOJI_LIST_EVENTS
       case kinds.Emojisets:

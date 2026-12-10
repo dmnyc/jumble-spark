@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button'
-import { Drawer, DrawerContent } from '@/components/ui/drawer'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -7,6 +6,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { Modal, ModalContent } from '@/components/ui/modal'
 import { Separator } from '@/components/ui/separator'
 import { isProtectedEvent } from '@/lib/event'
 import { simplifyUrl } from '@/lib/url'
@@ -17,15 +17,7 @@ import client from '@/services/client.service'
 import { TPostTargetItem } from '@/types'
 import { Check, ChevronDown, Radio } from 'lucide-react'
 import { NostrEvent } from 'nostr-tools'
-import {
-  Dispatch,
-  SetStateAction,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState
-} from 'react'
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import RelayIcon from '../RelayIcon'
 
@@ -60,8 +52,16 @@ export default function PostRelaySelector({
     return client.getSeenEventRelayUrls(parentEvent.id)
   }, [parentEvent])
   const selectableRelays = useMemo(() => {
-    return Array.from(new Set(parentEventSeenOnRelays.concat(relayUrls).concat(favoriteRelays)))
-  }, [parentEventSeenOnRelays, relayUrls, favoriteRelays])
+    return Array.from(
+      new Set([
+        ...parentEventSeenOnRelays,
+        ...(openFrom ?? []),
+        ...relayUrls,
+        ...favoriteRelays,
+        ...postTargetItems.flatMap((item) => (item.type === 'relay' ? [item.url] : []))
+      ])
+    )
+  }, [parentEventSeenOnRelays, openFrom, relayUrls, favoriteRelays, postTargetItems])
   const description = useMemo(() => {
     if (postTargetItems.length === 0) {
       return t('No relays selected')
@@ -161,33 +161,44 @@ export default function PostRelaySelector({
     []
   )
 
+  const selectableRelaySets = useMemo(() => {
+    const sets = new Map<string, { id: string; name: string; relayUrls: string[] }>(
+      relaySets.filter(({ relayUrls }) => relayUrls.length > 0).map((set) => [set.id, set])
+    )
+    // A saved target must remain removable even if its relay set changed or was deleted.
+    for (const item of postTargetItems) {
+      if (item.type !== 'relaySet' || !item.urls.length || sets.has(item.id)) continue
+      sets.set(item.id, {
+        id: item.id,
+        name: relaySets.find((set) => set.id === item.id)?.name ?? '',
+        relayUrls: item.urls
+      })
+    }
+    return Array.from(sets.values())
+  }, [relaySets, postTargetItems])
+  const optimalRelaysChecked = postTargetItems.some((item) => item.type === 'optimalRelays')
   const content = useMemo(() => {
     return (
       <>
-        <MenuItem
-          checked={postTargetItems.some((item) => item.type === 'optimalRelays')}
-          onCheckedChange={handleOptimalRelaysCheckedChange}
-        >
+        <MenuItem checked={optimalRelaysChecked} onCheckedChange={handleOptimalRelaysCheckedChange}>
           {t('Optimal relays')}
         </MenuItem>
-        {relaySets.length > 0 && (
+        {selectableRelaySets.length > 0 && (
           <>
             <MenuSeparator />
-            {relaySets
-              .filter(({ relayUrls }) => relayUrls.length)
-              .map(({ id, name, relayUrls }) => (
-                <MenuItem
-                  key={id}
-                  checked={postTargetItems.some(
-                    (item) => item.type === 'relaySet' && item.id === id
-                  )}
-                  onCheckedChange={(checked) => handleRelaySetCheckedChange(checked, id, relayUrls)}
-                >
-                  <div className="truncate">
-                    {name} ({relayUrls.length})
-                  </div>
-                </MenuItem>
-              ))}
+            {selectableRelaySets.map(({ id, name, relayUrls }) => (
+              <MenuItem
+                key={id}
+                checked={postTargetItems.some((item) => item.type === 'relaySet' && item.id === id)}
+                onCheckedChange={(checked) => handleRelaySetCheckedChange(checked, id, relayUrls)}
+              >
+                <div className="truncate">
+                  {name
+                    ? `${name} (${relayUrls.length})`
+                    : t('{{count}} relays', { count: relayUrls.length })}
+                </div>
+              </MenuItem>
+            ))}
           </>
         )}
         {selectableRelays.length > 0 && (
@@ -209,10 +220,18 @@ export default function PostRelaySelector({
         )}
       </>
     )
-  }, [postTargetItems, relaySets, selectableRelays])
+  }, [postTargetItems, optimalRelaysChecked, selectableRelaySets, selectableRelays])
 
-  const triggerClass =
-    'h-9 min-w-0 max-w-full gap-1.5 px-2.5 text-sm font-normal text-foreground'
+  const triggerClass = 'h-9 min-w-0 max-w-full gap-1.5 px-2.5 text-sm font-normal text-foreground'
+
+  if (optimalRelaysChecked && !selectableRelaySets.length && !selectableRelays.length) {
+    return (
+      <span className={`inline-flex items-center ${triggerClass}`} title={t('Post to')}>
+        <Radio className="size-4 shrink-0" />
+        <span className="truncate">{description}</span>
+      </span>
+    )
+  }
 
   if (isSmallScreen) {
     return (
@@ -228,11 +247,11 @@ export default function PostRelaySelector({
           <span className="truncate">{description}</span>
           <ChevronDown className="size-3.5 shrink-0 opacity-60" />
         </Button>
-        <Drawer open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
-          <DrawerContent title={t('Post to')} className="max-h-[80dvh]">
+        <Modal open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
+          <ModalContent title={t('Post to')} className="max-h-[80dvh]">
             <div className="overflow-y-auto overscroll-contain py-2">{content}</div>
-          </DrawerContent>
-        </Drawer>
+          </ModalContent>
+        </Modal>
       </>
     )
   }

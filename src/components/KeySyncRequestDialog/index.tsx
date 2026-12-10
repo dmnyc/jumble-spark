@@ -7,14 +7,9 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle
-} from '@/components/ui/drawer'
 import { useNostr } from '@/providers/NostrProvider'
 import { useScreenSize } from '@/providers/ScreenSizeProvider'
+import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import dmService from '@/services/dm.service'
 import encryptionKeyService from '@/services/encryption-key.service'
 import { Loader2 } from 'lucide-react'
@@ -27,11 +22,15 @@ export default function KeySyncRequestHandler() {
   const { pubkey, signEvent } = useNostr()
   const { t } = useTranslation()
   const { isSmallScreen } = useScreenSize()
+  const { enableDm } = useUserPreferences()
   const [pendingEvent, setPendingEvent] = useState<Event | null>(null)
   const [isSending, setIsSending] = useState(false)
 
   useEffect(() => {
-    if (!pubkey) return
+    if (!enableDm || !pubkey) {
+      setPendingEvent(null)
+      return
+    }
 
     const unsubRequest = dmService.onSyncRequest((event) => {
       setPendingEvent(event)
@@ -44,7 +43,7 @@ export default function KeySyncRequestHandler() {
       unsubRequest()
       unsubProcessed()
     }
-  }, [pubkey])
+  }, [enableDm, pubkey])
 
   const handleSendKey = async () => {
     if (!pubkey || !pendingEvent) return
@@ -127,26 +126,6 @@ export default function KeySyncRequestHandler() {
       {t('Dismiss')}
     </Button>
   )
-
-  if (isSmallScreen) {
-    return (
-      <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent>
-          <div className="grid gap-1.5 p-4 text-center sm:text-start">
-            <DrawerTitle>{t('Key sync request')}</DrawerTitle>
-            <DrawerDescription>
-              {t('Another device is requesting your encryption key.')}
-            </DrawerDescription>
-          </div>
-          <div className="px-4">{deviceInfo}</div>
-          <div className="mt-auto flex flex-col gap-2 px-4 pt-4">
-            {sendKeyButton}
-            {dismissButton}
-          </div>
-        </DrawerContent>
-      </Drawer>
-    )
-  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -1,5 +1,6 @@
 import { usePrimaryPage } from '@/PageManager'
 import FollowingFeed from '@/components/FollowingFeed'
+import { FeedSummaryScope } from '@/components/FeedSummary'
 import RelayInfo from '@/components/RelayInfo'
 import { Button } from '@/components/ui/button'
 import PrimaryPageLayout from '@/layouts/PrimaryPageLayout'
@@ -8,7 +9,14 @@ import { useFeed } from '@/providers/FeedProvider'
 import { useNostr } from '@/providers/NostrProvider'
 import { TPageRef } from '@/types'
 import { Info, LogIn, Search, Sparkles } from 'lucide-react'
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useImperativeHandle,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import FeedButton from './FeedButton'
 import PinnedFeed from './PinnedFeed'
@@ -29,7 +37,7 @@ const NoteListPage = forwardRef<TPageRef>((_, ref) => {
     }
   }, [JSON.stringify(relayUrls), feedInfo])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (relayUrls.length) {
       addRelayUrls(relayUrls)
       return () => {
@@ -38,7 +46,7 @@ const NoteListPage = forwardRef<TPageRef>((_, ref) => {
     }
   }, [relayUrls])
 
-  let content: React.ReactNode = null
+  let content: React.ReactNode
   if (!isReady) {
     content = (
       <div className="text-muted-foreground pt-3 text-center text-sm">{t('loading...')}</div>
@@ -92,7 +100,7 @@ const NoteListPage = forwardRef<TPageRef>((_, ref) => {
       controls={infoToggle}
       displayScrollToTopButton
     >
-      {content}
+      <FeedSummaryScope>{content}</FeedSummaryScope>
     </PrimaryPageLayout>
   )
 })

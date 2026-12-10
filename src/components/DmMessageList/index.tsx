@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/native-system'
 import DmReplyPreview from '@/components/DmReplyPreview'
 import {
   EmbeddedHashtag,
@@ -11,7 +12,7 @@ import ExpressionPicker from '@/components/ExpressionPicker'
 import ExternalLink from '@/components/ExternalLink'
 import ImageGallery from '@/components/ImageGallery'
 import MediaPlayer from '@/components/MediaPlayer'
-import MessageContextMenu, { DesktopMessageContextMenu } from './MessageContextMenu'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -19,13 +20,11 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
-import { Drawer, DrawerContent } from '@/components/ui/drawer'
+import { Modal, ModalContent } from '@/components/ui/modal'
 import XEmbeddedPost from '@/components/XEmbeddedPost'
 import YoutubeEmbeddedPlayer from '@/components/YoutubeEmbeddedPlayer'
 import { EMOJI_REGEX, ExtendedKind } from '@/constants'
 import { BoundedMap } from '@/lib/bounded-map'
-import { canHover } from '@/lib/device'
 import {
   EmbeddedEmojiParser,
   EmbeddedEventParser,
@@ -37,6 +36,7 @@ import {
   TEmbeddedNode,
   parseContent
 } from '@/lib/content-parser'
+import { canHover } from '@/lib/device'
 import { getEmojiInfosFromEmojiTags, getImetaInfoFromImetaTag } from '@/lib/tag'
 import { isImage } from '@/lib/url'
 import { blurFocusedTextInput, cn } from '@/lib/utils'
@@ -72,6 +72,7 @@ import {
   useState
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import MessageContextMenu, { DesktopMessageContextMenu } from './MessageContextMenu'
 
 function formatDmTime(timestamp: number, t: ReturnType<typeof useTranslation>['t']): string {
   const msgTime = dayjs.unix(timestamp)
@@ -623,10 +624,10 @@ function MessageBubble({
     return tokens.every((tok) => /^https?:\/\//i.test(tok) && isImage(tok))
   }, [isFileMessage, message.content])
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(message.content)
+    copyText(message.content)
   }, [message.content])
 
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const longPressTriggeredRef = useRef(false)
   const bubbleRef = useRef<HTMLDivElement>(null)
   const contextMenuId = useId()
@@ -821,8 +822,8 @@ function MessageBubble({
             />
           </div>
         )}
-        <Drawer open={isActionDrawerOpen} onOpenChange={setIsActionDrawerOpen}>
-          <DrawerContent>
+        <Modal open={isActionDrawerOpen} onOpenChange={setIsActionDrawerOpen}>
+          <ModalContent>
             <ExpressionPicker
               onEmojiClick={(emoji) => {
                 if (!emoji) return
@@ -830,8 +831,8 @@ function MessageBubble({
                 setIsActionDrawerOpen(false)
               }}
             />
-          </DrawerContent>
-        </Drawer>
+          </ModalContent>
+        </Modal>
         {contextMenuRect && (
           <MessageContextMenu
             originRect={contextMenuRect}

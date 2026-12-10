@@ -1,9 +1,9 @@
+import { DropdownMenuCheckboxItem } from '@/components/ui/dropdown-menu'
+import { extractMentions } from '@/lib/mentions'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Mentions, { MentionPicker } from './Mentions'
-import { DropdownMenuCheckboxItem } from '@/components/ui/dropdown-menu'
-import { extractMentions } from '@/lib/mentions'
 
 const mocks = vi.hoisted(() => ({
   effects: [] as (() => void | (() => void))[],
@@ -24,13 +24,15 @@ vi.mock('@/providers/ScreenSizeProvider', () => ({
   useScreenSize: () => ({ isSmallScreen: false })
 }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
-vi.mock('@/components/ui/button', () => ({ Button: () => null }))
-vi.mock('@/components/ui/drawer', () => ({ Drawer: () => null, DrawerContent: () => null }))
+vi.mock('@/components/ui/button', () => ({
+  Button: (props: React.ComponentProps<'button'>) => createElement('button', props)
+}))
+vi.mock('@/components/ui/modal', () => ({ Modal: () => null, ModalContent: () => null }))
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: React.ReactNode }) => children,
   DropdownMenuCheckboxItem: vi.fn(() => null),
   DropdownMenuContent: ({ children }: { children: React.ReactNode }) => children,
-  DropdownMenuTrigger: () => null
+  DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => children
 }))
 vi.mock('@/components/UserAvatar', () => ({ SimpleUserAvatar: () => null }))
 vi.mock('@/components/Username', () => ({ SimpleUsername: () => null }))
@@ -101,6 +103,19 @@ describe('Mentions initial selection', () => {
     await Promise.resolve()
     expect(setMentions).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { potentialMentions: [], showTrigger: false },
+    { potentialMentions: ['alice'], showTrigger: true }
+  ])(
+    'only shows the desktop trigger when there are candidates ($showTrigger)',
+    ({ potentialMentions, showTrigger }) => {
+      const markup = renderToString(
+        createElement(MentionPicker, { potentialMentions, mentions: [], setMentions: vi.fn() })
+      )
+      expect(markup.includes('aria-label="Mentions"')).toBe(showTrigger)
+    }
+  )
 
   it('renders the editor selection directly and reports checkbox changes without another lookup', () => {
     const setMentions = vi.fn()

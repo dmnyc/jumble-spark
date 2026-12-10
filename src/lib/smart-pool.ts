@@ -2,11 +2,13 @@ import { AbstractRelay, type AbstractRelayConstructorOptions } from 'nostr-tools
 import { IRelay, IRelayPool } from '../types/relay-pool'
 import { BoundedMap } from './bounded-map'
 import { ManagedRelay } from './managed-relay'
+import type { RelayObserver } from './relay-observation'
 import { initializeNostrVerifier, verifyEvent } from './nostr-verifier'
 import { observeRelayPoolLifecycle } from './relay-pool-lifecycle'
-import { isInsecureUrl, normalizeUrl } from './url'
+import { isInsecureUrl, isLocalNetworkUrl, normalizeUrl } from './url'
 
 export type SmartPoolOptions = {
+  observe?: RelayObserver
   allowInsecure?: boolean
   websocketImplementation?: AbstractRelayConstructorOptions['websocketImplementation']
 }
@@ -17,6 +19,7 @@ export const RELAY_UNAVAILABLE_COOLDOWN_MS = 60_000
 export class SmartPool implements IRelayPool {
   trackRelays = true
 
+  private observe?: RelayObserver
   private relays = new Map<string, ManagedRelay>()
   private seenOn = new BoundedMap<string, Set<IRelay>>({ maxSize: 100_000 })
   private unavailableUntil = new BoundedMap<string, number>({ maxSize: 1_000 })
@@ -27,6 +30,7 @@ export class SmartPool implements IRelayPool {
   private websocketImplementation?: AbstractRelayConstructorOptions['websocketImplementation']
 
   constructor(options: SmartPoolOptions = {}) {
+    this.observe = options.observe
     this.allowInsecure = options.allowInsecure ?? false
     this.websocketImplementation = options.websocketImplementation
     void initializeNostrVerifier()
@@ -52,6 +56,7 @@ export class SmartPool implements IRelayPool {
           // forever per URL. Seen-on entries remain independently bounded.
           if (this.relays.get(url) === managedRelay) this.relays.delete(url)
         },
+        this.observe,
         () => {
           this.markRelayUnavailable(url)
         },
@@ -87,6 +92,7 @@ export class SmartPool implements IRelayPool {
     this.allowInsecure = allow
   }
 
+  // Also carries configured local wss:// relays and explicitly browsed feeds.
   setTrustedInsecureRelayUrls(urls: string[]) {
     this.trustedInsecureRelays = new Set(urls.map((url) => normalizeUrl(url)))
   }
@@ -100,7 +106,7 @@ export class SmartPool implements IRelayPool {
 
   checkRelays(): Promise<void> {
     // Online and visibility events often arrive together; they should share one
-    // recovery pass instead of replacing every connection twice.
+    // health check instead of starting overlapping passes.
     if (this.healthCheckPromise) return this.healthCheckPromise
     if (!this.networkOnline) return Promise.resolve()
 
@@ -154,11 +160,11 @@ export class SmartPool implements IRelayPool {
   }
 
   private assertConnectionAllowed(url: string) {
-    if (
-      !this.allowInsecure &&
-      isInsecureUrl(url) &&
-      !this.trustedInsecureRelays.has(normalizeUrl(url))
-    ) {
+    if (this.trustedInsecureRelays.has(url)) return
+    if (isLocalNetworkUrl(url)) {
+      throw new Error(`Local relay connection blocked: ${url}`)
+    }
+    if (!this.allowInsecure && isInsecureUrl(url)) {
       throw new Error(`Insecure relay connection blocked: ${url}`)
     }
   }

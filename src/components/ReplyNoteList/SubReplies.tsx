@@ -98,13 +98,15 @@ export default function SubReplies({
             const _parentEventId = generateBech32IdFromETag(_parentTag.tag)
             return (
               <div
-                ref={(el) => (replyRefs.current[currentReplyKey] = el)}
+                ref={(el) => {
+                  replyRefs.current[currentReplyKey] = el
+                }}
                 key={currentReplyKey}
                 className="relative flex scroll-mt-12"
               >
                 <div
                   className={cn(
-                    'absolute top-0 z-20 rounded-es-lg border-s-2 border-b-2',
+                    'absolute top-0 z-0 rounded-es-lg border-s-2 border-b-2',
                     autoLoadProfilePicture ? 'h-7.75' : 'h-6',
                     autoLoadProfilePicture ? 'inset-s-8.25 w-4' : 'inset-s-2 w-7'
                   )}
@@ -112,14 +114,19 @@ export default function SubReplies({
                 {index < replies.length - 1 && (
                   <div
                     className={cn(
-                      'bg-border absolute bottom-0 z-20 w-0.5',
+                      'bg-border absolute bottom-0 z-0 w-0.5',
                       autoLoadProfilePicture ? 'inset-s-8.25' : 'inset-s-2',
                       'top-0'
                     )}
                   />
                 )}
                 <ReplyNote
-                  className={cn('w-0 flex-1', autoLoadProfilePicture ? 'ps-10' : 'ps-7')}
+                  className={cn(
+                    'w-0 flex-1',
+                    autoLoadProfilePicture
+                      ? 'ps-10 [--reply-note-indent:2.5rem]'
+                      : 'ps-7 [--reply-note-indent:1.75rem]'
+                  )}
                   hideThreadGuide={!autoLoadProfilePicture}
                   event={reply}
                   parentEventId={_parentKey !== parentKey ? _parentEventId : undefined}

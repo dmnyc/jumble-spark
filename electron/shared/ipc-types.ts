@@ -1,6 +1,8 @@
+import type { RelayObservation } from '../../src/lib/relay-observation'
 import type { Event as NEvent, EventTemplate, Filter, VerifiedEvent } from 'nostr-tools'
 
 export const IPC_CHANNELS = {
+  observation: 'relay:observation',
   checkRelays: 'relay:check-relays',
   setNetworkOnline: 'relay:set-network-online',
   publish: 'relay:publish',
@@ -30,36 +32,22 @@ export const IPC_CHANNELS = {
   updateGetState: 'update:get-state',
   updateState: 'update:state',
   updateSetAuto: 'update:set-auto',
+  systemNotificationSupported: 'system-notification:supported',
+  systemNotificationShow: 'system-notification:show',
+  systemNotificationClick: 'system-notification:click',
   proxyFetch: 'proxy:fetch',
   mediaGetShimOrigin: 'media:get-shim-origin',
   pomegranateAuthenticate: 'pomegranate:authenticate',
   pomegranateRecover: 'pomegranate:recover'
 } as const
 
-export type TSecretsBundle = {
-  nsec?: Record<string, string>
-  ncryptsec?: Record<string, string>
-  bunkerClientSecretKey?: Record<string, string>
-  encryptionKeyPrivkey?: Record<string, string>
-  retiredEncryptionKeyPrivkey?: Record<string, { privkey: string; retiredAt: number }[]>
-}
-
-export type TSecretsBridge = {
-  isAvailable: () => Promise<boolean>
-  load: () => Promise<TSecretsBundle>
-  save: (bundle: TSecretsBundle) => Promise<void>
-}
-
-export type TLocalStorageSnapshot = {
-  version: 1
-  revision: number
-  entries: Record<string, string>
-}
-
-export type TLocalStorageBridge = {
-  load: () => Promise<TLocalStorageSnapshot | null>
-  save: (snapshot: TLocalStorageSnapshot) => Promise<void>
-}
+export type {
+  TSecretsBundle,
+  TSecretsBridge,
+  TLocalStorageSnapshot,
+  TLocalStorageBridge
+} from '../../src/types/native-storage'
+import type { TSecretsBridge, TLocalStorageBridge } from '../../src/types/native-storage'
 
 export type TSecurityBackend = 'safeStorage' | 'password'
 
@@ -93,6 +81,7 @@ export type TSubEventPayload = {
 
 export type TSubEosePayload = {
   subId: string
+  complete?: boolean
 }
 
 export type TSubClosePayload = {
@@ -112,10 +101,18 @@ export type TAuthResponsePayload = {
   error?: string
 }
 
+export type TRelayTransportObservation =
+  | Extract<RelayObservation, { type: 'connection' }>
+  | { type: 'request-start'; subId: string; at: number }
+  | { type: 'read-data'; subId: string; at: number }
+  | { type: 'read-timeout'; subId: string }
+  | { type: 'publish-start'; operationId: string; at: number }
+
 export type TElectronRelayBridge = {
+  onObservation: (cb: (payload: TRelayTransportObservation) => void) => () => void
   checkRelays: () => Promise<void>
   setNetworkOnline: (online: boolean) => Promise<void>
-  publish: (url: string, event: NEvent, timeoutMs: number) => Promise<void>
+  publish: (url: string, event: NEvent, timeoutMs: number, operationId?: string) => Promise<void>
   subscribe: (subId: string, url: string, filters: Filter[]) => Promise<void>
   closeSub: (subId: string) => Promise<void>
   auth: (url: string) => Promise<void>
@@ -172,6 +169,19 @@ export type TUpdateBridge = {
   setAutoUpdate: (enabled: boolean) => Promise<TUpdateState>
 }
 
+export type TSystemNotificationPayload = {
+  id: string
+  title: string
+  body?: string
+  target?: string
+}
+
+export type TSystemNotificationBridge = {
+  isSupported: () => Promise<boolean>
+  show: (notification: TSystemNotificationPayload) => Promise<boolean>
+  onClick: (cb: (target?: string) => void) => () => void
+}
+
 export type TProxyFetchOptions = {
   method?: string
   headers?: Record<string, string>
@@ -219,6 +229,7 @@ export type TElectronBridge = {
   localStorage: TLocalStorageBridge
   security: TSecurityBridge
   update: TUpdateBridge
+  notification: TSystemNotificationBridge
   proxy: TProxyBridge
   media: TMediaBridge
   pomegranate: TPomegranateBridge

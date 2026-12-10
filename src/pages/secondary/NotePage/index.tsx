@@ -1,5 +1,5 @@
 import { useSecondaryPage } from '@/PageManager'
-import ClickableCard from '@/components/ClickableCard'
+import NavigableCard from '@/components/NavigableCard'
 import ClientTag from '@/components/ClientTag'
 import ContentPreview from '@/components/ContentPreview'
 import FollowingBadge from '@/components/FollowingBadge'
@@ -9,6 +9,7 @@ import Note from '@/components/Note'
 import RepostDescription from '@/components/NoteCard/RepostDescription'
 import NoteContent from '@/components/NoteContent'
 import NoteInteractions from '@/components/NoteInteractions'
+import MutedNoteBadge from '@/components/MutedNoteBadge'
 import NoteOptions from '@/components/NoteOptions'
 import OpBadge from '@/components/OpBadge'
 import ProtectedBadge from '@/components/ProtectedBadge'
@@ -221,7 +222,12 @@ const NotePage = forwardRef<TPageRef, { id?: string; index?: number }>(({ id, in
               </div>
             )}
         {canExpand && <ExpandThreadButton expanded={expanded} onToggle={handleToggleExpand} />}
-        <div className={cn('relative px-4', canExpand || rootITag ? 'pt-1' : 'pt-3')}>
+        <div
+          className={cn(
+            'relative px-4 [--image-strip-bleed:1rem]',
+            canExpand || rootITag ? 'pt-1' : 'pt-3'
+          )}
+        >
           {reposters && <RepostDescription reposters={reposters} />}
           <Note
             key={`note-${event.id}`}
@@ -241,7 +247,7 @@ const NotePage = forwardRef<TPageRef, { id?: string; index?: number }>(({ id, in
           />
         </div>
       </div>
-      <Separator className="mt-4" />
+      <Separator className="mt-3" />
       <NoteInteractions key={`note-interactions-${event.id}`} event={event} opPubkey={opPubkey} />
     </SecondaryPageLayout>
   )
@@ -364,7 +370,6 @@ function ChainItem({
   isFirst: boolean
   opPubkey?: string
 }) {
-  const { push } = useSecondaryPage()
   const { isSmallScreen } = useScreenSize()
   const { autoLoadProfilePicture } = useContentPolicy()
   const { event, isFetching } = useFetchEvent(eventId)
@@ -378,12 +383,12 @@ function ChainItem({
   }
 
   return (
-    <ClickableCard
+    <NavigableCard
       className={cn(
         'clickable hover:bg-accent/30 relative px-4 py-3 transition-colors duration-200',
         !autoLoadProfilePicture && 'border-b'
       )}
-      onClick={() => push(toNote(event))}
+      to={toNote(event)}
     >
       {autoLoadProfilePicture && !isFirst && (
         <div className="bg-border absolute inset-s-8.75 top-0 z-0 h-2 w-0.5" />
@@ -403,6 +408,7 @@ function ChainItem({
                   skeletonClassName="h-4"
                 />
                 <FollowingBadge pubkey={displayPubkey ?? event.pubkey} />
+                <MutedNoteBadge event={event} />
                 {opPubkey === (displayPubkey ?? event.pubkey) && <OpBadge />}
                 <TrustScoreBadge pubkey={displayPubkey ?? event.pubkey} />
                 <ProtectedBadge event={event} />
@@ -422,26 +428,31 @@ function ChainItem({
               <NoteOptions event={event} className="shrink-0 [&_svg]:size-5" />
             </div>
           </div>
-          <NoteContent className="mt-2" event={event} />
+          <NoteContent
+            className={cn(
+              'relative mt-2 [--image-strip-bleed:1rem]',
+              autoLoadProfilePicture && '[--image-strip-bleed-start:4rem]'
+            )}
+            event={event}
+          />
           <StuffStats className="mt-2" stuff={event} />
         </div>
       </div>
-    </ClickableCard>
+    </NavigableCard>
   )
 }
 
 function ChainItemNotFound({ eventId, isFirst }: { eventId: string; isFirst: boolean }) {
   const { t } = useTranslation()
-  const { push } = useSecondaryPage()
   const { autoLoadProfilePicture } = useContentPolicy()
 
   return (
-    <ClickableCard
+    <NavigableCard
       className={cn(
         'clickable hover:bg-accent/30 relative px-4 py-3 transition-colors duration-200',
         !autoLoadProfilePicture && 'border-b'
       )}
-      onClick={() => push(toNote(eventId))}
+      to={toNote(eventId)}
     >
       {autoLoadProfilePicture && !isFirst && (
         <div className="bg-border absolute inset-s-8.75 top-0 z-0 h-2 w-0.5" />
@@ -453,7 +464,7 @@ function ChainItemNotFound({ eventId, isFirst }: { eventId: string; isFirst: boo
         {autoLoadProfilePicture && <div className="bg-muted h-10 w-10 shrink-0 rounded-full" />}
         <div className="text-muted-foreground text-sm">{`[${t('Note not found')}]`}</div>
       </div>
-    </ClickableCard>
+    </NavigableCard>
   )
 }
 

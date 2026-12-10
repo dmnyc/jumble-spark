@@ -18,13 +18,13 @@ import {
 } from '@/lib/relay'
 import { SmartPool } from '@/lib/smart-pool'
 import { getPubkeysFromPTags, getServersFromServerTags, tagNameEquals } from '@/lib/tag'
-import { mergeTimelines } from '@/lib/timeline'
+import { keepPageBoundary, mergeTimelines } from '@/lib/timeline'
 import { RELAY_QUERY_EOSE_GRACE_TIMEOUT, subscribeRelays } from '@/lib/relay-subscription'
-import { isInsecureUrl, isLocalNetworkUrl, isWebsocketUrl, normalizeUrl } from '@/lib/url'
+import { isLocalNetworkUrl, isWebsocketUrl, normalizeUrl } from '@/lib/url'
 import { isSafari } from '@/lib/utils'
 import { ISigner, TProfile, TPublishOptions, TRelayList, TSubRequestFilter } from '@/types'
 import { IRelay, IRelayPool } from '@/types/relay-pool'
-import { sha256 } from '@noble/hashes/sha2'
+import { sha256 } from '@noble/hashes/sha2.js'
 import DataLoader from 'dataloader'
 import dayjs from 'dayjs'
 import FlexSearch from 'flexsearch'
@@ -40,6 +40,8 @@ import {
 } from 'nostr-tools'
 import indexedDb from './indexed-db.service'
 import storage from './local-storage.service'
+import relayObservations from './relay-observation.service'
+import { publishRelayEvent } from '@/lib/relay-publication'
 
 type TTimelineRef = [string, number]
 
@@ -72,29 +74,61 @@ class ClientService extends EventTarget {
     maxSize: SEEN_ON_CACHE_MAX_SIZE
   })
 
-  // Relays the user is actively browsing (set by CurrentRelaysProvider) and the
-  // user's own configured relays (set by FavoriteRelaysProvider). Their insecure
-  // (ws://) subset is pushed to the pool as the trusted-insecure allowlist, so
-  // insecure relays coming from other people's data stay blocked.
+  // Configured local relays and explicitly browsed feeds bypass connection policy.
+  // Other public ws:// relays remain subject to Allow insecure connections.
   private browsingRelays: string[] = []
   private ownRelays: string[] = []
+  private ownRelayUrls = new Set<string>()
   private trustedInsecureRelaysKey = ''
+  private signerRelayRefs = new Map<string, number>()
 
   setCurrentRelays(urls: string[]) {
     this.browsingRelays = urls
     this.refreshTrustedInsecureRelays()
   }
 
+  // Only the current account’s explicitly configured read/write relays belong here.
   setOwnRelayUrls(urls: string[]) {
     this.ownRelays = urls
+    this.ownRelayUrls = new Set(urls.map(normalizeUrl).filter(Boolean))
     this.refreshTrustedInsecureRelays()
+  }
+
+  acquireSignerRelayUrls(urls: string[]) {
+    const localUrls = Array.from(new Set(urls.map(normalizeUrl))).filter(
+      (url) => isWebsocketUrl(url) && isLocalNetworkUrl(url)
+    )
+    for (const url of localUrls) {
+      this.signerRelayRefs.set(url, (this.signerRelayRefs.get(url) ?? 0) + 1)
+    }
+    this.refreshTrustedInsecureRelays()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      for (const url of localUrls) {
+        const count = (this.signerRelayRefs.get(url) ?? 0) - 1
+        if (count > 0) this.signerRelayRefs.set(url, count)
+        else this.signerRelayRefs.delete(url)
+      }
+      this.refreshTrustedInsecureRelays()
+    }
+  }
+
+  private isAllowedUserRelay(url: string, pubkey: string) {
+    return (
+      pubkey === this.pubkey || !isLocalNetworkUrl(url) || this.ownRelayUrls.has(normalizeUrl(url))
+    )
   }
 
   // SmartPool normalizes these URLs, so we collect them raw here.
   private refreshTrustedInsecureRelays() {
     const trusted = new Set<string>()
-    for (const url of this.ownRelays.concat(this.browsingRelays)) {
-      if (isWebsocketUrl(url) && isInsecureUrl(url)) {
+    const urls = this.ownRelays
+      .filter(isLocalNetworkUrl)
+      .concat(this.browsingRelays, Array.from(this.signerRelayRefs.keys()))
+    for (const url of urls) {
+      if (isWebsocketUrl(url)) {
         trusted.add(url)
       }
     }
@@ -147,7 +181,7 @@ class ClientService extends EventTarget {
         this.signer ? (evt) => this.signer!.signEvent(evt) : undefined
       )
     } else {
-      this.pool = new SmartPool()
+      this.pool = new SmartPool({ observe: relayObservations.record })
     }
     this.pool.setAllowInsecure(storage.getAllowInsecureConnection())
     this.pool.trackRelays = true
@@ -163,6 +197,10 @@ class ClientService extends EventTarget {
 
   async init() {
     await indexedDb.iterateProfileEvents((profileEvent) => this.addUsernameToIndex(profileEvent))
+  }
+
+  get relayPool(): IRelayPool {
+    return this.pool
   }
 
   setAllowInsecure(allow: boolean) {
@@ -227,6 +265,7 @@ class ClientService extends EventTarget {
           kinds.RelayList,
           kinds.Contacts,
           ExtendedKind.FAVORITE_RELAYS,
+          ExtendedKind.NIP_CD_INSTALLED_COMMANDS,
           ExtendedKind.BLOSSOM_SERVER_LIST,
           ExtendedKind.RELAY_REVIEW,
           ExtendedKind.DM_RELAYS
@@ -321,40 +360,25 @@ class ClientService extends EventTarget {
           }
 
           relay.publishTimeout = 10_000 // 10s
-          let hasAuthed = false
-
-          const publishPromise = async () => {
-            try {
-              await relay.publish(event)
-              that.trackEventSeenOn(event.id, relay)
-              checkCompletion(url, true)
-            } catch (error) {
-              if (
-                !hasAuthed &&
-                error instanceof Error &&
-                error.message.startsWith('auth-required') &&
-                !!that.signer
-              ) {
-                try {
-                  // Relay AUTH identifies the current client session, so it is
-                  // intentionally signed by the logged-in account even when the
-                  // published event was authored by a temporary nsec account.
-                  await relay.auth((authEvt: EventTemplate) => that.signer!.signEvent(authEvt))
-                  hasAuthed = true
-                  await publishPromise().catch(() => {
-                    // ignore
-                  })
-                  return
-                } catch (error) {
-                  checkCompletion(url, false, error)
-                }
-              } else {
-                checkCompletion(url, false, error)
-              }
-            }
+          // AUTH identifies the logged-in session, even when a temporary key
+          // authored the event being published.
+          try {
+            await publishRelayEvent(
+              relay,
+              event,
+              relayObservations.record,
+              that.signer
+                ? () =>
+                    relay
+                      .auth((authEvt: EventTemplate) => that.signer!.signEvent(authEvt))
+                      .then(() => undefined)
+                : undefined
+            )
+            that.trackEventSeenOn(event.id, relay)
+            checkCompletion(url, true)
+          } catch (error) {
+            checkCompletion(url, false, error)
           }
-
-          return publishPromise()
         })
       )
     })
@@ -414,8 +438,8 @@ class ClientService extends EventTarget {
     return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('')
   }
 
-  async getEventsFromIndexed(filter: Filter) {
-    const items = await indexedDb.getEvents(filter)
+  async getEventsFromIndexed(filter: Filter | Filter[], limit?: number) {
+    const items = await indexedDb.getEvents(filter, limit)
     const storedEvents: NEvent[] = []
     items.forEach((item) => {
       storedEvents.push(item.event)
@@ -482,7 +506,9 @@ class ClientService extends EventTarget {
         }
       }
       hasEmitted = true
-      const events = mergeTimelines(timelines, limit)
+      const events = needSort
+        ? keepPageBoundary(mergeTimelines(timelines), limit)
+        : mergeTimelines(timelines, limit)
       onEvents(events, eosed)
     }
 
@@ -634,7 +660,8 @@ class ClientService extends EventTarget {
         events.push(evt)
       })
     })
-    return events.sort((a, b) => compareEvents(b, a)).slice(0, limit)
+    events.sort((a, b) => compareEvents(b, a))
+    return keepPageBoundary(events, limit)
   }
 
   subscribe(
@@ -643,6 +670,7 @@ class ClientService extends EventTarget {
     {
       onevent,
       oneose,
+      onReadComplete,
       onclose,
       startLogin,
       onAllClose,
@@ -650,6 +678,7 @@ class ClientService extends EventTarget {
     }: {
       onevent?: (evt: NEvent) => void
       oneose?: (eosed: boolean) => void
+      onReadComplete?: (url: string) => void
       onclose?: (url: string, reason: string) => void
       startLogin?: () => void
       onAllClose?: (reasons: string[]) => void
@@ -663,6 +692,7 @@ class ClientService extends EventTarget {
     const that = this
     const _knownIds = new Set<string>()
     const networkSub = subscribeRelays(this.pool, relays, filters, {
+      observe: relayObservations.record,
       receivedEvent: (relay, id) => {
         that.trackEventSeenOn(id, relay)
       },
@@ -674,6 +704,7 @@ class ClientService extends EventTarget {
       },
       onevent,
       oneose,
+      onReadComplete,
       onclose,
       onAllClose,
       startLogin,
@@ -835,12 +866,12 @@ class ClientService extends EventTarget {
         if (!needSort) {
           return onEvents([...events], !!eosedAt)
         }
+        events.sort((a, b) => compareEvents(b, a))
+        events = keepPageBoundary(events, filter.limit)
         if (!eosed) {
-          events = events.sort((a, b) => compareEvents(b, a)).slice(0, filter.limit)
-          return onEvents([...events.concat(cachedEvents).slice(0, filter.limit)], false)
+          return onEvents(keepPageBoundary(events.concat(cachedEvents), filter.limit), false)
         }
 
-        events = events.sort((a, b) => compareEvents(b, a)).slice(0, filter.limit)
         if (needSaveToDb) {
           indexedDb.putEvents(
             events.map((evt) => ({ event: evt, relays: this.getEventHints(evt.id) }))
@@ -870,7 +901,7 @@ class ClientService extends EventTarget {
         } else {
           // merge new refs with old refs
           timeline.refs = newRefs.concat(timeline.refs).slice(0, TIMELINE_MAX_REFS)
-          onEvents([...events.concat(cachedEvents).slice(0, filter.limit)], true)
+          onEvents(keepPageBoundary(events.concat(cachedEvents), filter.limit), true)
         }
       },
       onclose: onClose,
@@ -899,37 +930,74 @@ class ClientService extends EventTarget {
 
     const { filter, urls, refs } = timeline
     const startIdx = refs.findIndex(([, createdAt]) => createdAt <= until)
+    // Callers use the last event's timestamp minus one as the next cursor.
+    // Include all cached events from that second, even if the page exceeds limit.
+    let endIdx = startIdx + limit
+    if (startIdx >= 0 && endIdx < refs.length) {
+      const boundary = refs[endIdx - 1]?.[1]
+      while (endIdx < refs.length && refs[endIdx][1] === boundary) {
+        endIdx++
+      }
+    }
     const cachedEvents =
       startIdx >= 0
         ? ((
-            await this.eventDataLoader.loadMany(
-              refs.slice(startIdx, startIdx + limit).map(([id]) => id)
-            )
+            await this.eventDataLoader.loadMany(refs.slice(startIdx, endIdx).map(([id]) => id))
           ).filter((evt) => !!evt && !(evt instanceof Error)) as NEvent[])
         : []
     if (cachedEvents.length >= limit) {
       return cachedEvents
     }
 
-    until = cachedEvents.length ? cachedEvents[cachedEvents.length - 1].created_at - 1 : until
-    limit = limit - cachedEvents.length
-    let events = await this.query(urls, { ...filter, until, limit }, undefined, signal)
+    const cachedBoundary = cachedEvents.at(-1)?.created_at
+    const remaining = limit - cachedEvents.length
+    // Include the oldest cached second to find other events from that second.
+    // Budget extra slots for cached IDs the relay may send back.
+    const overlapIds = new Set(
+      cachedEvents.filter((event) => event.created_at === cachedBoundary).map(({ id }) => id)
+    )
+    let events = await this.query(
+      urls,
+      {
+        ...filter,
+        until: cachedBoundary ?? until,
+        limit: remaining + overlapIds.size
+      },
+      undefined,
+      signal
+    )
+    events = events.filter(({ id }) => !overlapIds.has(id))
     events.forEach((evt) => {
       this.addEventToCache(evt)
     })
-    events = events.sort((a, b) => compareEvents(b, a)).slice(0, limit)
+    events.sort((a, b) => compareEvents(b, a))
+    events = keepPageBoundary(events, remaining)
 
-    // Prevent concurrent requests from duplicating the same event
-    const lastRefCreatedAt = refs.length > 0 ? refs[refs.length - 1][1] : dayjs().unix()
-    timeline.refs.push(
-      ...events
-        .filter((evt) => evt.created_at < lastRefCreatedAt)
-        .map((evt) => [evt.id, evt.created_at] as TTimelineRef)
+    // Read the cache tail after the query in case another request extended it.
+    // Append older events and add only unseen IDs from the current tail second.
+    const lastRefCreatedAt = refs.at(-1)?.[1] ?? dayjs().unix()
+    const lastSecondIds = new Set(
+      refs.filter(([, time]) => time === lastRefCreatedAt).map(([id]) => id)
     )
-    if (timeline.refs.length > TIMELINE_MAX_REFS) {
-      timeline.refs.length = TIMELINE_MAX_REFS
+    const newRefs = events
+      .filter(
+        ({ id, created_at }) =>
+          created_at < lastRefCreatedAt ||
+          (created_at === lastRefCreatedAt && !lastSecondIds.has(id))
+      )
+      .map((evt) => [evt.id, evt.created_at] as TTimelineRef)
+    refs.push(...newRefs)
+    // New IDs from the tail second may sort before the cached IDs at that time.
+    if (newRefs[0]?.[1] === lastRefCreatedAt) {
+      refs.sort(([idA, timeA], [idB, timeB]) => timeB - timeA || idA.localeCompare(idB))
     }
-    return [...cachedEvents, ...events]
+    if (refs.length > TIMELINE_MAX_REFS) {
+      refs.length = TIMELINE_MAX_REFS
+    }
+
+    // Cached and fetched IDs can interleave within the second they share.
+    const page = [...cachedEvents, ...events]
+    return overlapIds.size > 0 ? page.sort((a, b) => compareEvents(b, a)) : page
   }
 
   /** =========== Event =========== */
@@ -972,7 +1040,8 @@ class ClientService extends EventTarget {
     urls: string[],
     filter: Filter | Filter[],
     onevent?: (evt: NEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onReadComplete?: (url: string) => void
   ) {
     if (signal?.aborted) {
       return []
@@ -1008,6 +1077,7 @@ class ClientService extends EventTarget {
           events.push(evt)
           onevent?.(evt)
         },
+        onReadComplete,
         oneose: (eosed) => {
           if (eosed) {
             closeSub()
@@ -1028,15 +1098,35 @@ class ClientService extends EventTarget {
     })
   }
 
+  /** Read a snapshot without treating a terminal failure or synthetic EOSE as complete. */
+  async fetchEventSnapshot(urls: string[], filter: Filter) {
+    const relays = [...new Set(urls)]
+    return new Promise<{ events: NEvent[]; complete: boolean }>((resolve) => {
+      const events: NEvent[] = []
+      const completed = new Set<string>()
+      const sub = this.subscribe(relays, filter, {
+        onevent: (event) => events.push(event),
+        onReadComplete: (url) => completed.add(url),
+        oneose: (settled) => {
+          if (!settled) return
+          sub.close()
+          resolve({ events, complete: relays.length > 0 && completed.size === relays.length })
+        }
+      })
+    })
+  }
+
   async fetchEvents(
     urls: string[],
     filter: Filter | Filter[],
     {
       onevent,
+      onReadComplete,
       cache = false,
       signal
     }: {
       onevent?: (evt: NEvent) => void
+      onReadComplete?: (url: string) => void
       cache?: boolean
       signal?: AbortSignal
     } = {}
@@ -1046,7 +1136,8 @@ class ClientService extends EventTarget {
       relays.length > 0 ? relays : getDefaultRelayUrls(),
       filter,
       onevent,
-      signal
+      signal,
+      onReadComplete
     )
 
     // Dedup events from multiple relays
@@ -1128,10 +1219,8 @@ class ClientService extends EventTarget {
         return indexedDbCache
       }
     } else if (eventId) {
-      const cache = this.eventCacheMap.get(eventId)
-      if (cache) {
-        return cache
-      }
+      const cachedEvent = await this.eventCacheMap.get(eventId)
+      if (cachedEvent) return cachedEvent
 
       const cacheFromIndexedDb = await indexedDb.getEventById(eventId)
       if (cacheFromIndexedDb) {
@@ -1140,7 +1229,12 @@ class ClientService extends EventTarget {
         return cacheFromIndexedDb.event
       }
     }
-    return this.eventDataLoader.load(id)
+    const pending = this.eventDataLoader.load(id)
+    const cached = this.eventCacheMap.get(id)
+    const event = await pending
+    // Keep successful lookups and let callers retry a target that was unavailable.
+    if (!event && this.eventCacheMap.get(id) === cached) this.eventDataLoader.clear(id)
+    return event
   }
 
   addEventToCache(event: NEvent) {
@@ -1561,7 +1655,9 @@ class ClientService extends EventTarget {
 
     return relayEvents.map((event) => {
       if (event) {
-        return getRelayListFromEvent(event, storage.getFilterOutOnionRelays())
+        return getRelayListFromEvent(event, storage.getFilterOutOnionRelays(), (url) =>
+          this.isAllowedUserRelay(url, event.pubkey)
+        )
       }
       const defaultRelays = getDefaultRelayUrls()
       return {
@@ -1811,16 +1907,17 @@ class ClientService extends EventTarget {
 
   async fetchDmRelays(pubkey: string, updateCache = true) {
     const dmRelayListEvent = await this.fetchDmRelaysEvent(pubkey, updateCache)
-    return dmRelayListEvent
+    const urls = dmRelayListEvent
       ? Array.from(
           new Set(
             dmRelayListEvent.tags
               .filter((tag) => tag[0] === 'relay' && tag[1])
               .map((tag) => normalizeUrl(tag[1]))
-              .filter(Boolean)
+              .filter((url) => !!url && this.isAllowedUserRelay(url, pubkey))
           )
         )
       : []
+    return urls
   }
 
   async fetchEncryptionKeyAnnouncementEvent(pubkey: string, updateCache = true, skipCache = false) {
@@ -1860,6 +1957,16 @@ class ClientService extends EventTarget {
 
   async fetchBookmarkListEvent(pubkey: string) {
     return this.fetchReplaceableEvent(pubkey, kinds.BookmarkList)
+  }
+
+  async fetchInstalledCommandsEvent(pubkey: string) {
+    return this.fetchReplaceableEvent(
+      pubkey,
+      ExtendedKind.NIP_CD_INSTALLED_COMMANDS,
+      undefined,
+      true,
+      true
+    )
   }
 
   async fetchBlossomServerListEvent(pubkey: string) {
@@ -1909,7 +2016,9 @@ class ClientService extends EventTarget {
   // ================= Utils =================
 
   private getBootstrapRelayUrls(myReadRelays?: string[]) {
-    const merged = mergeRelayUrls(myReadRelays ?? [], getDefaultRelayUrls())
+    const normalize = (urls: string[]) =>
+      urls.filter(Boolean).map(normalizeUrl).filter(isWebsocketUrl)
+    const merged = mergeRelayUrls(normalize(myReadRelays ?? []), normalize(getDefaultRelayUrls()))
     if (this.pool.isRelayUnavailable) {
       const available = merged.filter((url) => !this.pool.isRelayUnavailable!(url))
       if (available.length > 0) {

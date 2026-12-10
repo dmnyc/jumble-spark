@@ -6,7 +6,7 @@ import {
   isProtectedEvent,
   isReplaceableEvent
 } from '@/lib/event'
-import { getInteractionRelayUrls } from '@/lib/relay'
+import { getDefaultRelayUrls, getInteractionRelayUrls } from '@/lib/relay'
 import { useUserTrust } from '@/providers/UserTrustProvider'
 import client from '@/services/client.service'
 import { TFeedSubRequest } from '@/types'
@@ -32,14 +32,13 @@ export default function QuoteList({
   useEffect(() => {
     let cancelled = false
     async function init() {
-      let relayUrls = getInteractionRelayUrls()
+      let relayUrls: string[]
       const filters: Filter[] = []
       if (event) {
         const relayList = await client.fetchRelayList(getEventAuthorPubkey(event))
-        const seenOn = client.getSeenEventRelayUrls(event.id)
         relayUrls = getInteractionRelayUrls({
           authorReadRelays: relayList.read,
-          seenOnRelays: seenOn,
+          seenOnRelays: client.getSeenEventRelayUrls(event.id),
           isProtected: isProtectedEvent(event)
         })
 
@@ -65,6 +64,8 @@ export default function QuoteList({
             kinds: [kinds.Highlights]
           })
         }
+      } else {
+        relayUrls = getDefaultRelayUrls().slice(0, 5)
       }
       if (externalContent) {
         filters.push({

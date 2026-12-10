@@ -35,7 +35,10 @@ export default function StuffStats({
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!fetchIfNotExisting) return
+    if (!fetchIfNotExisting) {
+      setLoading(false)
+      return
+    }
     let cancelled = false
     setLoading(true)
     stuffStatsService.fetchStuffStats(stuff, pubkey).finally(() => {
@@ -46,68 +49,49 @@ export default function StuffStats({
     }
   }, [stuff, pubkey, fetchIfNotExisting])
 
-  if (isSmallScreen) {
-    return (
-      <div className={cn('select-none', className)}>
-        {displayTopZapsAndLikes && (
-          <>
-            <TopZaps
-              stuff={stuff}
-              scrollAreaClassName={classNames?.topList}
-              contentClassName={classNames?.topListContent}
-            />
-            <Likes
-              stuff={stuff}
-              scrollAreaClassName={classNames?.topList}
-              contentClassName={classNames?.topListContent}
-            />
-          </>
+  // Keep action buttons mounted across breakpoints: reply/quote composers own
+  // their draft state below these buttons, even though they render in portals.
+  return (
+    <div className={cn('select-none', className)}>
+      <div
+        className={cn(
+          'flex h-5 [&_svg]:shrink-0',
+          isSmallScreen ? 'items-center justify-between [&_svg]:size-5' : '[&_svg]:size-4',
+          classNames?.buttonBar
         )}
+      >
         <div
           className={cn(
-            'flex h-5 items-center justify-between [&_svg]:size-5',
-            loading ? 'animate-pulse' : '',
-            classNames?.buttonBar
+            isSmallScreen
+              ? 'contents'
+              : 'grid min-w-0 flex-1 grid-cols-4 items-center [&>button]:min-w-0 [&>button]:justify-self-start [&>button]:px-0',
+            loading ? 'animate-pulse' : ''
           )}
         >
           <ReplyButton stuff={stuff} />
           <RepostButton stuff={stuff} />
           <LikeButton stuff={stuff} />
           <ZapButton stuff={stuff} />
+        </div>
+        <div className={isSmallScreen ? 'contents' : 'flex shrink-0 items-center [&>button]:ps-1'}>
+          {!isSmallScreen && <BookmarkButton stuff={stuff} />}
           <SeenOnButton stuff={stuff} />
         </div>
       </div>
-    )
-  }
-
-  return (
-    <div className={cn('select-none', className)}>
       {displayTopZapsAndLikes && (
-        <>
+        <div className="mt-3 flex flex-col gap-3 border-t pt-3 empty:hidden">
           <TopZaps
             stuff={stuff}
-            scrollAreaClassName={classNames?.topList}
+            scrollAreaClassName={cn('mb-0 pb-0', classNames?.topList)}
             contentClassName={classNames?.topListContent}
           />
           <Likes
             stuff={stuff}
-            scrollAreaClassName={classNames?.topList}
+            scrollAreaClassName={cn('mb-0 pb-0', classNames?.topList)}
             contentClassName={classNames?.topListContent}
           />
-        </>
+        </div>
       )}
-      <div className="flex h-5 justify-between [&_svg]:size-4">
-        <div className={cn('flex items-center', loading ? 'animate-pulse' : '')}>
-          <ReplyButton stuff={stuff} />
-          <RepostButton stuff={stuff} />
-          <LikeButton stuff={stuff} />
-          <ZapButton stuff={stuff} />
-        </div>
-        <div className="flex items-center">
-          <BookmarkButton stuff={stuff} />
-          <SeenOnButton stuff={stuff} />
-        </div>
-      </div>
     </div>
   )
 }

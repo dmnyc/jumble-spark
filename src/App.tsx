@@ -1,9 +1,11 @@
 import 'yet-another-react-lightbox/styles.css'
 import './index.css'
 
+import DialogHost from '@/components/DialogHost'
 import EmojiDetailDialog from '@/components/EmojiDetailDialog'
 import KeySyncRequestHandler from '@/components/KeySyncRequestDialog'
 import { MobileSignerApprovalIndicator } from '@/components/SignerApprovalIndicator'
+import SystemNotificationPermissionPrompt from '@/components/SystemNotificationPermissionPrompt'
 import { Toaster } from '@/components/ui/sonner'
 import { BookmarksProvider } from '@/providers/BookmarksProvider'
 import { DraftBoxProvider } from '@/providers/DraftBoxProvider'
@@ -14,6 +16,7 @@ import { EmojiPackProvider } from '@/providers/EmojiPackProvider'
 import { FavoriteRelaysProvider } from '@/providers/FavoriteRelaysProvider'
 import { FeedProvider } from '@/providers/FeedProvider'
 import { FollowListProvider } from '@/providers/FollowListProvider'
+import { InstalledCommandsProvider } from '@/providers/InstalledCommandsProvider'
 import { KindFilterProvider } from '@/providers/KindFilterProvider'
 import { MediaUploadServiceProvider } from '@/providers/MediaUploadServiceProvider'
 import { MuteListProvider } from '@/providers/MuteListProvider'
@@ -37,7 +40,7 @@ function RadixDirectionProvider({ children }: { children: React.ReactNode }) {
   return <DirectionProvider dir={i18n.dir()}>{children}</DirectionProvider>
 }
 
-export default function App(): JSX.Element {
+export default function App(): React.JSX.Element {
   return (
     <RadixDirectionProvider>
       <ScreenSizeProvider>
@@ -63,10 +66,14 @@ export default function App(): JSX.Element {
                                               <FeedProvider>
                                                 <MediaUploadServiceProvider>
                                                   <KindFilterProvider>
-                                                    <PageManager />
+                                                    <InstalledCommandsProvider>
+                                                      <PageManager />
+                                                    </InstalledCommandsProvider>
+                                                    <SystemNotificationPermissionPrompt />
                                                     <KeySyncRequestHandler />
                                                     <EmojiDetailDialog />
                                                     <MobileSignerApprovalIndicator />
+                                                    <DialogHost />
                                                     <Toaster />
                                                   </KindFilterProvider>
                                                 </MediaUploadServiceProvider>

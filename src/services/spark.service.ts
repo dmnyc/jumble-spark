@@ -73,7 +73,7 @@ class SparkService {
       console.log('[SparkService] WebAssembly initialized successfully')
     } catch (error) {
       console.error('[SparkService] Failed to initialize WebAssembly:', error)
-      throw new Error('Failed to initialize Breez Spark SDK')
+      throw new Error('Failed to initialize Breez Spark SDK', { cause: error })
     }
   }
 
@@ -184,9 +184,9 @@ class SparkService {
 
       // Re-throw with more context
       if (error instanceof Error) {
-        throw new Error(`Spark SDK connection failed: ${error.message}`)
+        throw new Error(`Spark SDK connection failed: ${error.message}`, { cause: error })
       } else {
-        throw new Error(`Spark SDK connection failed: ${String(error)}`)
+        throw new Error(`Spark SDK connection failed: ${String(error)}`, { cause: error })
       }
     } finally {
       this.connecting = false

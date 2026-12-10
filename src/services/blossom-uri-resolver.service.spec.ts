@@ -4,14 +4,14 @@ import blossomUriResolver from './blossom-uri-resolver.service'
 
 const encoder = new TextEncoder()
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
 }
 
-function jsonResponse(body: Uint8Array | string | null, status = 200) {
+function jsonResponse(body: Uint8Array<ArrayBuffer> | string | null, status = 200) {
   return new Response(body ?? null, { status })
 }
 

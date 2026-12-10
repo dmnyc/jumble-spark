@@ -7,6 +7,16 @@ import PrimaryPageLayout from '@/layouts/PrimaryPageLayout'
 import SecondaryPageLayout from '@/layouts/SecondaryPageLayout'
 import { TLongFormDraft } from '@/types/long-form-draft'
 import { createLongFormArticleDraftEvent } from '@/lib/draft-event'
+import { PublishAttempt } from '@/lib/publish-attempt'
+import { showPublishToast } from '@/lib/publish-toast'
+import longFormDraftService from '@/services/long-form-draft.service'
+
+type ControlProps = {
+  children?: React.ReactNode
+  disabled?: boolean
+  onClick?: () => Promise<void>
+  onPublish: () => Promise<void>
+}
 
 const route = vi.hoisted(() => ({ current: 'longFormEditor', display: true, currentIndex: 1 }))
 const mocks = vi.hoisted(() => ({
@@ -64,8 +74,15 @@ vi.mock('@/services/local-storage.service', () => ({
   default: { getAddClientTag: () => false, getDefaultMinPow: () => 12 }
 }))
 vi.mock('@/services/long-form-draft.service', () => ({
-  default: { delete: vi.fn(), list: () => [], save: vi.fn() }
+  default: {
+    delete: vi.fn(),
+    list: () => [],
+    save: vi.fn(),
+    isPublishing: () => false,
+    reserveForPublish: () => vi.fn()
+  }
 }))
+vi.mock('@/lib/publish-toast', () => ({ showPublishToast: vi.fn() }))
 vi.mock('@/lib/draft-event', () => ({
   createLongFormArticleDraftEvent: vi.fn(() => ({ content: '', tags: [], kind: 30023 }))
 }))
@@ -152,11 +169,13 @@ describe('LongFormEditorPage mention activation', () => {
       renderToString(createElement(LongFormEditorPage, secondary ? { index: 1 } : {}))
       const layout = secondary ? SecondaryPageLayout : PrimaryPageLayout
       const props = vi.mocked(layout).mock.calls[0][0]
-      const controls = props.controls as React.ReactElement<{ children: React.ReactElement[] }>
+      const controls = props.controls as React.ReactElement<{
+        children: React.ReactElement<ControlProps>[]
+      }>
       const publishButton = controls.props.children.find(
         (child) => child?.props?.onClick && child.props.children === 'Publish'
       )!
-      await publishButton.props.onClick()
+      await publishButton.props.onClick!()
       expect(mocks.publish).not.toHaveBeenCalled()
       const settings = controls.props.children.find(
         (child) => child?.type === mocks.publishSettings
@@ -166,6 +185,7 @@ describe('LongFormEditorPage mention activation', () => {
       expect(mocks.publish).toHaveBeenCalledOnce()
       expect(mocks.publish.mock.calls[0][1]).toEqual({
         minPow: 12,
+        attempt: expect.any(PublishAttempt),
         additionalRelayUrls: [],
         specifiedRelayUrls: undefined
       })
@@ -195,12 +215,12 @@ describe('LongFormEditorPage mention activation', () => {
     }
     renderToString(createElement(LongFormEditorPage))
     const controls = vi.mocked(PrimaryPageLayout).mock.calls[0][0].controls as React.ReactElement<{
-      children: React.ReactElement[]
+      children: React.ReactElement<ControlProps>[]
     }>
     const button = controls.props.children.find(
       (child) => child?.props?.onClick && child.props.children === 'Publish'
     )!
-    await button.props.onClick()
+    await button.props.onClick!()
     expect(mocks.publish).not.toHaveBeenCalled()
     const settings = controls.props.children.find((child) => child?.type === mocks.publishSettings)!
     await settings.props.onPublish()
@@ -214,9 +234,46 @@ describe('LongFormEditorPage mention activation', () => {
     )
     expect(mocks.publish.mock.calls[0][1]).toEqual({
       minPow: 18,
+      attempt: expect.any(PublishAttempt),
       additionalRelayUrls: [relay],
       specifiedRelayUrls: [relay]
     })
+  })
+
+  it('hands sending to a cancellable toast and keeps the saved article when cancelled', async () => {
+    mocks.initialDraft = {
+      identifier: 'article-to-cancel',
+      title: 'Title',
+      content: 'Content',
+      summary: '',
+      image: '',
+      tags: [],
+      createdAt: 123,
+      updatedAt: 123
+    }
+    mocks.publish.mockImplementation(async (_event, { attempt }: { attempt: PublishAttempt }) => {
+      await new Promise((_resolve, reject) => {
+        attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason), {
+          once: true
+        })
+      })
+    })
+    renderToString(createElement(LongFormEditorPage))
+    const controls = vi.mocked(PrimaryPageLayout).mock.calls[0][0].controls as React.ReactElement<{
+      children: React.ReactElement<ControlProps>[]
+    }>
+    const settings = controls.props.children.find((child) => child?.type === mocks.publishSettings)!
+    const sending = settings.props.onPublish()
+    const notification = vi.mocked(showPublishToast).mock.lastCall![0]
+    await Promise.resolve()
+
+    expect(longFormDraftService.save).toHaveBeenCalledWith(expect.any(String), mocks.initialDraft)
+    expect(notification.attempt?.cancel()).toBe(true)
+    notification.onCancel?.()
+    await sending
+
+    expect(longFormDraftService.delete).not.toHaveBeenCalled()
+    expect(mocks.pop).not.toHaveBeenCalled()
   })
 
   it('does not publish a protected article without explicit relays', async () => {
@@ -233,13 +290,13 @@ describe('LongFormEditorPage mention activation', () => {
     }
     renderToString(createElement(LongFormEditorPage))
     const controls = vi.mocked(PrimaryPageLayout).mock.calls[0][0].controls as React.ReactElement<{
-      children: React.ReactElement[]
+      children: React.ReactElement<ControlProps>[]
     }>
     const button = controls.props.children.find(
       (child) => child?.props?.onClick && child.props.children === 'Publish'
     )!
     expect(button.props.disabled).toBeFalsy()
-    await button.props.onClick()
+    await button.props.onClick!()
     const settings = controls.props.children.find((child) => child?.type === mocks.publishSettings)!
     await settings.props.onPublish()
     expect(mocks.publish).not.toHaveBeenCalled()

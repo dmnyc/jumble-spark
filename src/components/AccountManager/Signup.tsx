@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/native-system'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -28,14 +29,21 @@ export default function Signup({
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [copied, setCopied] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
 
   const handleDownload = () => {
     downloadTextFile('nostr-private-key.txt', nsec)
   }
 
   const handleSignup = async () => {
-    await nsecLogin(nsec, password || undefined, true)
-    onSignupSuccess()
+    if (submitting) return
+    setSubmitting(true)
+    try {
+      await nsecLogin(nsec, password || undefined, true)
+      onSignupSuccess()
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const passwordsMatch = password === confirmPassword
@@ -56,7 +64,7 @@ export default function Signup({
           >
             {index + 1}
           </div>
-          {index < 1 && <div className="mx-1 h-0.5 w-12 bg-muted" />}
+          {index < 1 && <div className="bg-muted mx-1 h-0.5 w-12" />}
         </div>
       ))}
     </div>
@@ -69,7 +77,7 @@ export default function Signup({
 
         <div className="text-center">
           <h3 className="mb-2 text-lg font-semibold">{t('Create Your Nostr Account')}</h3>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-muted-foreground text-sm">
             {t('Generate your unique private key. This is your digital identity.')}
           </p>
         </div>
@@ -110,7 +118,7 @@ export default function Signup({
           </Button>
           <Button
             onClick={() => {
-              navigator.clipboard.writeText(nsec)
+              copyText(nsec)
               setCopied(true)
               setTimeout(() => setCopied(false), 2000)
             }}
@@ -153,7 +161,7 @@ export default function Signup({
 
       <div className="text-center">
         <h3 className="mb-2 text-lg font-semibold">{t('Secure Your Account')}</h3>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-muted-foreground text-sm">
           {t('Add an extra layer of protection with a password')}
         </p>
       </div>
@@ -202,12 +210,13 @@ export default function Signup({
             setPassword('')
             setConfirmPassword('')
           }}
+          disabled={submitting}
           className="w-fit px-6"
         >
           {t('Back')}
         </Button>
-        <Button onClick={handleSignup} className="flex-1" disabled={!canSubmit}>
-          {t('Complete Signup')}
+        <Button onClick={handleSignup} className="flex-1" disabled={!canSubmit || submitting}>
+          {submitting ? t('Setting up your secure account...') : t('Complete Signup')}
         </Button>
       </div>
     </div>

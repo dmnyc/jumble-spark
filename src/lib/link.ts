@@ -3,6 +3,8 @@ import { Event, nip19 } from 'nostr-tools'
 import { getNoteBech32Id } from './event'
 
 export const toHome = () => '/'
+export const toFeedTopic = (snapshotId: string) =>
+  `/notes?feed-topic=${encodeURIComponent(snapshotId)}`
 export const toNote = (eventOrId: Event | string) => {
   if (typeof eventOrId === 'string') return `/notes/${eventOrId}`
   const nevent = getNoteBech32Id(eventOrId)
@@ -39,6 +41,9 @@ export const toProfile = (userId: string) => {
   const npub = nip19.npubEncode(userId)
   return `/users/${npub}`
 }
+export const toJumbleProfile = (userId: string) => {
+  return `https://jumble.social${toProfile(userId)}`
+}
 export const toProfileList = ({ search, domain }: { search?: string; domain?: string }) => {
   const path = '/users'
   const query = new URLSearchParams()
@@ -54,6 +59,8 @@ export const toOthersRelaySettings = (pubkey: string) => {
   const npub = nip19.npubEncode(pubkey)
   return `/users/${npub}/relays`
 }
+export const toProfileSlashCommands = (pubkey: string) => `${toProfile(pubkey)}/commands`
+export const toSavedCommands = () => '/settings/commands'
 export const toSearch = (params?: TSearchParams) => {
   if (!params) return '/search'
   const query = new URLSearchParams()
@@ -72,6 +79,7 @@ export const toRelaySettings = (tag?: 'mailbox' | 'favorite-relays') => {
 export const toWallet = () => '/settings/wallet'
 export const toPostSettings = () => '/settings/posts'
 export const toGeneralSettings = () => '/settings/general'
+export const toNotificationSettings = () => '/settings/notifications'
 export const toAppearanceSettings = () => '/settings/appearance'
 export const toTranslation = () => '/settings/translation'
 export const toEmojiPackSettings = () => '/settings/emoji-packs'
@@ -86,6 +94,7 @@ export const toSystemSettings = () => '/settings/system'
 export const toAccountSettings = () => '/settings/account'
 export const toProfileEditor = () => '/profile-editor'
 export const toRelay = (url: string) => `/relays/${encodeURIComponent(url)}`
+export const toRelayActivity = (url: string) => `/relays/${encodeURIComponent(url)}/activity`
 export const toRelayReviews = (url: string) => `/relays/${encodeURIComponent(url)}/reviews`
 export const toMuteList = () => '/mutes'
 export const toRizful = () => '/rizful'

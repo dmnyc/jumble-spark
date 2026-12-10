@@ -1,10 +1,14 @@
+import { openExternalUrl } from '@/lib/native-system'
+import { Nip46Pool } from '@/lib/nip46-pool'
+import client from '@/services/client.service'
 import { withSignerApproval } from '@/lib/signer-approval'
 import { ISigner, TDraftEvent } from '@/types'
-import { bytesToHex } from '@noble/hashes/utils'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { BunkerSigner as NBunkerSigner, toBunkerURL } from 'nostr-tools/nip46'
 
 export class NostrConnectionSigner implements ISigner {
   signer: NBunkerSigner | null = null
+  private pool?: Nip46Pool
   private clientSecretKey: Uint8Array
   private pubkey: string | null = null
   private connectionString: string
@@ -23,17 +27,36 @@ export class NostrConnectionSigner implements ISigner {
       }
     }
 
-    this.signer = await NBunkerSigner.fromURI(this.clientSecretKey, this.connectionString, {
-      onauth: (url) => {
-        window.open(url, '_blank')
-      }
+    await this.close()
+    this.pool = new Nip46Pool(client.relayPool, {
+      urls: new URL(this.connectionString).searchParams.getAll('relay'),
+      acquire: (urls) => client.acquireSignerRelayUrls(urls)
     })
-    this.bunkerString = toBunkerURL(this.signer.bp)
-    this.pubkey = await this.signer.getPublicKey()
-    return {
-      bunkerString: this.bunkerString,
-      pubkey: this.pubkey
+    try {
+      this.signer = await NBunkerSigner.fromURI(this.clientSecretKey, this.connectionString, {
+        pool: this.pool,
+        onauth: (url) => {
+          openExternalUrl(url)
+        }
+      })
+      this.bunkerString = toBunkerURL(this.signer.bp)
+      this.pubkey = await this.signer.getPublicKey()
+      return {
+        bunkerString: this.bunkerString,
+        pubkey: this.pubkey
+      }
+    } catch (error) {
+      await this.close()
+      throw error
     }
+  }
+
+  async close() {
+    this.pool?.dispose()
+    this.pool = undefined
+    await this.signer?.close()
+    this.signer = null
+    this.pubkey = null
   }
 
   async getPublicKey() {

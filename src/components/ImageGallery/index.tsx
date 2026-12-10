@@ -3,6 +3,7 @@ import { isBlossomUri } from '@/lib/blossom-uri'
 import { randomString } from '@/lib/random'
 import { cn } from '@/lib/utils'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
+import { useNotePreview } from '@/providers/NotePreviewProvider'
 import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import blossomService from '@/services/blossom.service'
 import modalManager from '@/services/modal-manager.service'
@@ -10,45 +11,47 @@ import { TImetaInfo } from '@/types'
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import type { SlideImage } from 'yet-another-react-lightbox'
 import Download from 'yet-another-react-lightbox/plugins/download'
 import Zoom from 'yet-another-react-lightbox/plugins/zoom'
 import Image from '../Image'
-import { isSmallImage, smallImageDisplayClasses } from '../Image/minDisplay'
-import ImageWithLightbox from '../ImageWithLightbox'
 import Lightbox from '../Lightbox'
+import ImageStrip from './ImageStrip'
 
 export default function ImageGallery({
   className,
   images,
   start = 0,
   end = images.length,
-  mustLoad = false
+  mustLoad = false,
+  enableLightbox: lightboxPreference = true
 }: {
   className?: string
   images: TImetaInfo[]
   start?: number
   end?: number
   mustLoad?: boolean
+  enableLightbox?: boolean
 }) {
   const id = useMemo(() => `image-gallery-${randomString()}`, [])
   const { t } = useTranslation()
+  const preview = useNotePreview()
+  const enableLightbox = lightboxPreference && !preview
   const { autoLoadMedia } = useContentPolicy()
   const { allowInsecureConnection } = useUserPreferences()
   const [index, setIndex] = useState(-1)
-  const [slides, setSlides] = useState<{ src: string }[]>(() =>
-    images.map(({ url, pubkey }) => ({
+  const [revealed, setRevealed] = useState(false)
+  const shouldLoad = mustLoad || autoLoadMedia || revealed
+  const [slides, setSlides] = useState<SlideImage[]>(() =>
+    images.map(({ url, pubkey, dim }) => ({
       src:
         blossomService.peekValidUrl(url, pubkey, allowInsecureConnection) ??
-        (isBlossomUri(url) ? '' : url)
+        (isBlossomUri(url) ? '' : url),
+      ...dim
     }))
   )
-  const [naturalWidths, setNaturalWidths] = useState<Record<string, number>>({})
   const saveLightboxImage = useImageSave(slides[index]?.src, index >= 0)
-  const handleImageLoad = (originalUrl: string, img: HTMLImageElement) => {
-    setNaturalWidths((prev) =>
-      prev[originalUrl] ? prev : { ...prev, [originalUrl]: img.naturalWidth }
-    )
-  }
+
   useEffect(() => {
     if (index >= 0) {
       modalManager.register(id, () => {
@@ -60,25 +63,30 @@ export default function ImageGallery({
   }, [index])
 
   useEffect(() => {
+    if (!shouldLoad) return
     let cancelled = false
     const loadImages = async () => {
       const nextSlides = await Promise.all(
-        images.map(({ url, pubkey }) => {
-          return new Promise<{ src: string }>((resolve) => {
+        images.map(({ url, pubkey, dim }) => {
+          return new Promise<SlideImage>((resolve) => {
             const fallbackSrc = isBlossomUri(url) ? '' : url
             const img = new window.Image()
             let validUrl = url
             img.onload = () => {
               blossomService.markAsSuccess(url, validUrl)
-              resolve({ src: validUrl })
+              resolve({
+                src: validUrl,
+                width: dim?.width ?? img.naturalWidth,
+                height: dim?.height ?? img.naturalHeight
+              })
             }
             img.onerror = () => {
               blossomService.tryNextUrl(url).then((nextUrl) => {
                 if (nextUrl) {
                   validUrl = nextUrl
-                  resolve({ src: validUrl })
+                  resolve({ src: validUrl, ...dim })
                 } else {
-                  resolve({ src: fallbackSrc })
+                  resolve({ src: fallbackSrc, ...dim })
                 }
               })
             }
@@ -87,14 +95,14 @@ export default function ImageGallery({
                 .getValidUrl(url, pubkey, { allowInsecure: allowInsecureConnection })
                 .then((u) => {
                   if (isBlossomUri(u)) {
-                    resolve({ src: '' })
+                    resolve({ src: '', ...dim })
                     return
                   }
                   validUrl = u
                   img.src = validUrl
                 })
                 .catch(() => {
-                  resolve({ src: fallbackSrc })
+                  resolve({ src: fallbackSrc, ...dim })
                 })
             } else {
               img.src = url
@@ -102,101 +110,76 @@ export default function ImageGallery({
           })
         })
       )
-      if (!cancelled) {
-        setSlides(nextSlides)
-      }
+      if (!cancelled) setSlides(nextSlides)
     }
 
     loadImages()
     return () => {
       cancelled = true
     }
-  }, [images, allowInsecureConnection])
+  }, [images, shouldLoad, allowInsecureConnection])
 
   const handlePhotoClick = (event: React.MouseEvent, current: number) => {
-    event.stopPropagation()
     event.preventDefault()
-    setIndex(start + current)
+    if (enableLightbox) setIndex(start + current)
   }
 
   const displayImages = images.slice(start, end)
 
-  if (!mustLoad && !autoLoadMedia) {
-    return displayImages.map((image, i) => (
-      <ImageWithLightbox
-        key={i}
-        image={image}
-        className="max-h-[80vh] object-contain sm:max-h-[50vh]"
-        classNames={{
-          wrapper: cn('w-fit max-w-full border', className)
-        }}
-        upscaleSmall
-      />
-    ))
+  if (!shouldLoad) {
+    return (
+      <button
+        type="button"
+        className={cn('text-primary w-fit cursor-pointer truncate hover:underline', className)}
+        onClick={() => setRevealed(true)}
+      >
+        [{t('Click to load image')}]
+      </button>
+    )
   }
 
   let imageContent: ReactNode | null = null
   if (displayImages.length === 1) {
-    const image = displayImages[0]
-    // prefer the imeta dimensions; fall back to the loaded image's natural width
-    const small = isSmallImage(image.dim?.width ?? naturalWidths[image.url])
     imageContent = (
       <Image
         key={0}
-        className={small ? smallImageDisplayClasses.img : 'max-h-[80vh] object-contain sm:max-h-[50vh]'}
+        className="max-h-[80vh] object-contain sm:max-h-[50vh]"
         classNames={{
           errorPlaceholder: 'aspect-square h-[30vh]',
-          wrapper: cn('cursor-zoom-in border', small && smallImageDisplayClasses.wrapper)
+          wrapper: cn('w-fit max-w-full border', enableLightbox && 'cursor-zoom-in')
         }}
-        image={image}
+        image={displayImages[0]}
+        upscaleSmall
+        fillNearRow
+        role={enableLightbox ? 'button' : undefined}
+        tabIndex={enableLightbox ? 0 : undefined}
+        aria-label={enableLightbox ? t('Open image') : undefined}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            event.currentTarget.click()
+          }
+        }}
         onClick={(e) => handlePhotoClick(e, 0)}
-        onImageLoad={(_, img) => handleImageLoad(image.url, img)}
       />
     )
-  } else if (displayImages.length === 2 || displayImages.length === 4) {
+  } else if (displayImages.length > 1) {
     imageContent = (
-      <div className="grid w-full grid-cols-2 gap-2">
-        {displayImages.map((image, i) => (
-          <Image
-            key={i}
-            classNames={{ wrapper: 'aspect-square w-full cursor-zoom-in border' }}
-            image={image}
-            onClick={(e) => handlePhotoClick(e, i)}
-          />
-        ))}
-      </div>
-    )
-  } else {
-    imageContent = (
-      <div className="grid w-full grid-cols-3 gap-2">
-        {displayImages.map((image, i) => (
-          <Image
-            key={i}
-            classNames={{ wrapper: 'aspect-square w-full cursor-zoom-in border' }}
-            image={image}
-            onClick={(e) => handlePhotoClick(e, i)}
-          />
-        ))}
-      </div>
+      <ImageStrip
+        images={displayImages}
+        onPhotoClick={enableLightbox ? handlePhotoClick : undefined}
+      />
     )
   }
 
-  const singleImage = displayImages.length === 1
-  const singleImageSmall =
-    singleImage && isSmallImage(displayImages[0].dim?.width ?? naturalWidths[displayImages[0].url])
-
   return (
-    <div
-      className={cn(
-        singleImage ? (singleImageSmall ? smallImageDisplayClasses.wrapper : 'w-fit max-w-full') : 'w-full',
-        className
-      )}
-    >
+    <div className={cn('w-full', className)}>
       {imageContent}
       {index >= 0 &&
         createPortal(
           <div onClick={(e) => e.stopPropagation()}>
             <Lightbox
+              upscaleSmall
               index={index}
               slides={slides}
               plugins={[Download, Zoom]}

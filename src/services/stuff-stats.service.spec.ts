@@ -1,281 +1,150 @@
-import { Event, Filter, kinds } from 'nostr-tools'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Event, Filter, kinds, matchFilters } from 'nostr-tools'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import stuffStats from './stuff-stats.service'
 
 const mocks = vi.hoisted(() => ({
-  fetchRelayList: vi.fn(),
-  fetchProfile: vi.fn(),
-  getSeenEventRelayUrls: vi.fn(),
-  getEventHints: vi.fn(() => []),
   fetchEvents: vi.fn(),
-  getDefaultRelayUrls: vi.fn(() => [
-    'wss://default-1.example/',
-    'wss://default-2.example/',
-    'wss://default-3.example/',
-    'wss://default-4.example/'
-  ])
+  getSeenEventRelayUrls: vi.fn((): string[] => [])
 }))
-
+const authorRelay = 'wss://author.example/'
+const seenRelay = 'wss://seen.example/'
 vi.mock('@/services/client.service', () => ({
   default: {
-    fetchRelayList: mocks.fetchRelayList,
-    fetchProfile: mocks.fetchProfile,
+    fetchEvents: mocks.fetchEvents,
+    fetchProfile: async () => ({}),
+    fetchRelayList: async () => ({ read: ['wss://author.example'] }),
     getSeenEventRelayUrls: mocks.getSeenEventRelayUrls,
-    getEventHints: mocks.getEventHints,
-    fetchEvents: mocks.fetchEvents
+    getEventHints: () => []
   }
 }))
-
-vi.mock('@/services/lightning.service', () => ({
-  default: {
-    validateZapReceipt: vi.fn(async () => true)
-  }
-}))
-
-vi.mock('@/services/media-upload.service', () => ({
-  default: {}
-}))
-
 vi.mock('@/services/local-storage.service', () => ({
-  default: {
-    getDefaultRelayUrls: () => mocks.getDefaultRelayUrls()
-  }
+  default: { getDefaultRelayUrls: () => ['wss://author.example/'] }
 }))
+vi.mock('@/services/lightning.service', () => ({ default: {} }))
+vi.mock('@/lib/draft-event', () => ({}))
 
-function makeNoteEvent(id: string, pubkey: string, tags: string[][] = []): Event {
+function makeEvent(id: string, props: Partial<Event> = {}): Event {
   return {
-    id,
-    pubkey,
-    created_at: 1_700_000_000,
+    id: id.repeat(64),
+    pubkey: 'f'.repeat(64),
     kind: kinds.ShortTextNote,
-    content: 'hello',
-    tags,
-    sig: '0'.repeat(128)
+    created_at: 1,
+    tags: [],
+    content: '',
+    sig: '0'.repeat(128),
+    ...props
   }
 }
 
-function makeReactionEvent(
-  id: string,
-  targetId: string,
-  pubkey: string,
-  content: string,
-  created_at = 1_700_000_010
-): Event {
-  return {
-    id,
-    pubkey,
-    created_at,
-    kind: kinds.Reaction,
-    content,
-    tags: [['e', targetId]],
-    sig: '0'.repeat(128)
-  }
-}
-
-describe('StuffStatsService.fetchStuffStats', () => {
+describe('fetchStuffStats relay history', () => {
   beforeEach(() => {
-    vi.resetModules()
-    vi.clearAllMocks()
-    mocks.fetchProfile.mockResolvedValue(undefined)
-    mocks.getEventHints.mockReturnValue([])
-    mocks.getDefaultRelayUrls.mockReturnValue([
-      'wss://default-1.example/',
-      'wss://default-2.example/',
-      'wss://default-3.example/',
-      'wss://default-4.example/'
-    ])
+    vi.resetAllMocks()
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
   })
 
-  it('includes seen-on relays alongside author read and default relays within the 8-relay cap', async () => {
-    const authorPubkey = 'a'.repeat(64)
-    const note = makeNoteEvent('1'.repeat(64), authorPubkey)
-    const authorReadRelays = [
-      'wss://read-1.example/',
-      'wss://read-2.example/',
-      'wss://read-3.example/',
-      'wss://read-4.example/'
-    ]
+  afterEach(() => vi.useRealTimers())
 
-    mocks.fetchRelayList.mockResolvedValue({
-      read: authorReadRelays,
-      write: authorReadRelays,
-      originalRelays: []
+  it('backfills older interactions on a new relay and retries its history after a timeout', async () => {
+    const note = makeEvent('a')
+    const reaction = makeEvent('b', {
+      kind: kinds.Reaction,
+      tags: [['e', note.id]],
+      created_at: 50,
+      content: '+'
     })
-    mocks.getSeenEventRelayUrls.mockReturnValue(['wss://seen-only.example'])
-
-    const reactionsByRelay: Record<string, Event[]> = {
-      'wss://read-1.example/': [makeReactionEvent('a1'.repeat(32), note.id, 'b'.repeat(64), '+')],
-      'wss://seen-only.example/': [
-        makeReactionEvent('a2'.repeat(32), note.id, 'c'.repeat(64), '🤙')
-      ],
-      'wss://default-1.example/': [
-        makeReactionEvent('a3'.repeat(32), note.id, 'd'.repeat(64), '+')
-      ]
-    }
-
+    let seenRelayResponds = false
     mocks.fetchEvents.mockImplementation(
       async (
         urls: string[],
-        _filters: Filter[],
-        { onevent }: { onevent?: (evt: Event) => void } = {}
+        filters: Filter[],
+        {
+          onevent,
+          onReadComplete
+        }: { onevent: (event: Event) => void; onReadComplete?: (url: string) => void }
       ) => {
-        const emitted: Event[] = []
         for (const url of urls) {
-          for (const evt of reactionsByRelay[url] ?? []) {
-            onevent?.(evt)
-            emitted.push(evt)
+          if (url === seenRelay) {
+            if (!seenRelayResponds) continue
+            if (matchFilters(filters, reaction)) onevent(reaction)
           }
+          onReadComplete?.(url)
         }
-        return emitted
       }
     )
 
-    const stuffStatsService = (await import('./stuff-stats.service')).default
-    const stats = await stuffStatsService.fetchStuffStats(note)
+    await stuffStats.fetchStuffStats(note)
+    mocks.getSeenEventRelayUrls.mockReturnValue(['wss://seen.example', 'wss://author.example/'])
+    vi.setSystemTime(110_000)
+    await stuffStats.fetchStuffStats(note)
+    expect(stuffStats.getStuffStats(note.id)?.likes).toBeUndefined()
+    const callFor = (relay: string) =>
+      mocks.fetchEvents.mock.calls.find(([urls]) => urls.includes(relay))
+    expect(callFor(seenRelay)?.[1].every((filter: Filter) => filter.since === undefined)).toBe(true)
 
-    expect(mocks.fetchEvents).toHaveBeenCalledTimes(1)
-    const queriedRelays = mocks.fetchEvents.mock.calls[0][0] as string[]
-    expect(queriedRelays).toHaveLength(8)
-    expect(queriedRelays).toContain('wss://seen-only.example/')
-    expect(queriedRelays).toContain('wss://default-1.example/')
-
-    expect(stats.likes).toHaveLength(3)
-    expect(stats.likes?.map((like) => like.emoji)).toContain('🤙')
-  })
-
-  it('fetches full history without since on newly discovered relays while using since on previously queried relays', async () => {
-    const authorPubkey = 'a'.repeat(64)
-    const note = makeNoteEvent('2'.repeat(64), authorPubkey)
-    mocks.fetchRelayList.mockResolvedValue({
-      read: ['wss://read-1.example/'],
-      write: ['wss://read-1.example/'],
-      originalRelays: []
-    })
-    mocks.getSeenEventRelayUrls.mockReturnValueOnce(['wss://seen-1.example/'])
-    mocks.getSeenEventRelayUrls.mockReturnValueOnce([
-      'wss://seen-1.example/',
-      'wss://seen-2.example/'
+    seenRelayResponds = true
+    mocks.fetchEvents.mockClear()
+    vi.setSystemTime(120_000)
+    await stuffStats.fetchStuffStats(note)
+    expect(callFor(authorRelay)?.[1].every((filter: Filter) => filter.since === 110)).toBe(true)
+    expect(callFor(seenRelay)?.[1].every((filter: Filter) => filter.since === undefined)).toBe(true)
+    expect(stuffStats.getStuffStats(note.id)?.likes).toEqual([
+      expect.objectContaining({ id: reaction.id })
     ])
-    mocks.fetchEvents.mockResolvedValue([])
-
-    const stuffStatsService = (await import('./stuff-stats.service')).default
-    await stuffStatsService.fetchStuffStats(note)
-    expect(mocks.fetchEvents).toHaveBeenCalledTimes(1)
-    const initialFilters = mocks.fetchEvents.mock.calls[0][1] as Filter[]
-    expect(initialFilters.every((filter) => filter.since === undefined)).toBe(true)
 
     mocks.fetchEvents.mockClear()
-    await stuffStatsService.fetchStuffStats(note)
-
-    expect(mocks.fetchEvents).toHaveBeenCalledTimes(2)
-    const [newRelayCall, previousRelayCall] = mocks.fetchEvents.mock.calls
-    expect(newRelayCall[0]).toEqual(['wss://seen-2.example/'])
-    expect((newRelayCall[1] as Filter[]).every((filter) => filter.since === undefined)).toBe(true)
-
-    expect(previousRelayCall[0]).toContain('wss://read-1.example/')
-    expect(previousRelayCall[0]).toContain('wss://seen-1.example/')
-    expect(
-      (previousRelayCall[1] as Filter[]).every((filter) => typeof filter.since === 'number')
-    ).toBe(true)
-  })
-
-  it('prioritizes seen-on relays for NIP-70 protected events', async () => {
-    const authorPubkey = 'a'.repeat(64)
-    const protectedNote = makeNoteEvent('3'.repeat(64), authorPubkey, [['-']])
-    mocks.fetchRelayList.mockResolvedValue({
-      read: ['wss://author-private.example/'],
-      write: ['wss://author-private.example/'],
-      originalRelays: []
-    })
-    mocks.getSeenEventRelayUrls.mockReturnValue(['wss://protected-room.example/'])
-    mocks.fetchEvents.mockResolvedValue([])
-
-    const stuffStatsService = (await import('./stuff-stats.service')).default
-    await stuffStatsService.fetchStuffStats(protectedNote)
-
-    const queriedRelays = mocks.fetchEvents.mock.calls[0][0] as string[]
-    expect(queriedRelays[0]).toBe('wss://protected-room.example/')
-    expect(queriedRelays).toContain('wss://author-private.example/')
-  })
-
-  it('deduplicates concurrent fetchStuffStats calls for the same item and pubkey', async () => {
-    const authorPubkey = 'a'.repeat(64)
-    const viewerPubkey = 'b'.repeat(64)
-    const note = makeNoteEvent('4'.repeat(64), authorPubkey)
-    mocks.fetchRelayList.mockResolvedValue({
-      read: ['wss://read-1.example/'],
-      write: ['wss://read-1.example/'],
-      originalRelays: []
-    })
-    mocks.getSeenEventRelayUrls.mockReturnValue([])
-
-    let resolveFetch!: (events: Event[]) => void
-    mocks.fetchEvents.mockImplementation(
-      () =>
-        new Promise<Event[]>((resolve) => {
-          resolveFetch = resolve
-        })
-    )
-
-    const stuffStatsService = (await import('./stuff-stats.service')).default
-    const first = stuffStatsService.fetchStuffStats(note, viewerPubkey)
-    const second = stuffStatsService.fetchStuffStats(note, viewerPubkey)
-
-    expect(second).toBe(first)
-
-    await Promise.resolve()
-    await Promise.resolve()
-    resolveFetch([])
-    await Promise.all([first, second])
+    vi.setSystemTime(130_000)
+    await stuffStats.fetchStuffStats(note)
     expect(mocks.fetchEvents).toHaveBeenCalledTimes(1)
-
-    // After completion, a subsequent fetch runs again (incremental refresh).
-    mocks.fetchEvents.mockResolvedValueOnce([])
-    await stuffStatsService.fetchStuffStats(note, viewerPubkey)
-    expect(mocks.fetchEvents).toHaveBeenCalledTimes(2)
+    expect(callFor(seenRelay)?.[1].every((filter: Filter) => filter.since === 120)).toBe(true)
   })
 
-  it('clears the in-flight entry if fetchStuffStats rejects and isolates different pubkeys', async () => {
-    const authorPubkey = 'a'.repeat(64)
-    const note = makeNoteEvent('5'.repeat(64), authorPubkey)
-    mocks.fetchRelayList.mockResolvedValue({
-      read: ['wss://read-1.example/'],
-      write: ['wss://read-1.example/'],
-      originalRelays: []
+  it('keeps a new relay’s cursor when an earlier fetch finishes later', async () => {
+    const note = makeEvent('d')
+    let finishOlderRead!: () => void
+    const olderRead = new Promise<void>((resolve) => {
+      finishOlderRead = resolve
     })
-    mocks.getSeenEventRelayUrls.mockReturnValue([])
-
-    mocks.fetchEvents.mockRejectedValueOnce(new Error('relay failure'))
-    const stuffStatsService = (await import('./stuff-stats.service')).default
-    await expect(stuffStatsService.fetchStuffStats(note, 'b'.repeat(64))).rejects.toThrow(
-      'relay failure'
-    )
-
-    let resolveFirst!: (events: Event[]) => void
-    let resolveSecond!: (events: Event[]) => void
     mocks.fetchEvents
-      .mockImplementationOnce(
-        () =>
-          new Promise<Event[]>((resolve) => {
-            resolveFirst = resolve
-          })
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<Event[]>((resolve) => {
-            resolveSecond = resolve
-          })
-      )
+      .mockImplementationOnce(async (_urls, _filters, { onReadComplete }) => {
+        await olderRead
+        onReadComplete(authorRelay)
+      })
+      .mockImplementation(async (urls, _filters, { onReadComplete }) => {
+        urls.forEach(onReadComplete)
+      })
 
-    const anonFetch = stuffStatsService.fetchStuffStats(note, null)
-    const authedFetch = stuffStatsService.fetchStuffStats(note, 'b'.repeat(64))
-    expect(authedFetch).not.toBe(anonFetch)
+    const firstFetch = stuffStats.fetchStuffStats(note)
+    await vi.waitFor(() => expect(mocks.fetchEvents).toHaveBeenCalledTimes(1))
+    mocks.getSeenEventRelayUrls.mockReturnValue([seenRelay])
+    vi.setSystemTime(110_000)
+    await stuffStats.fetchStuffStats(note)
 
-    // Let fetchRelayList/fetchProfile microtasks settle before resolving fetchEvents.
-    await Promise.resolve()
-    await Promise.resolve()
-    resolveFirst([])
-    resolveSecond([])
-    await Promise.all([anonFetch, authedFetch])
-    expect(mocks.fetchEvents).toHaveBeenCalledTimes(3)
+    finishOlderRead()
+    await firstFetch
+    mocks.fetchEvents.mockClear()
+    vi.setSystemTime(120_000)
+    await stuffStats.fetchStuffStats(note)
+
+    expect(mocks.fetchEvents).toHaveBeenCalledTimes(1)
+    const [urls, filters] = mocks.fetchEvents.mock.lastCall!
+    expect(urls).toEqual([authorRelay, seenRelay])
+    expect(filters.every((filter: Filter) => filter.since === 110)).toBe(true)
+  })
+
+  it('fetches a different account’s historical interactions with its new filters', async () => {
+    const note = makeEvent('c')
+    const pubkey = 'b'.repeat(64)
+    mocks.fetchEvents.mockImplementation(async (_urls, _filters, { onReadComplete }) => {
+      onReadComplete?.(authorRelay)
+    })
+    await stuffStats.fetchStuffStats(note)
+    mocks.fetchEvents.mockClear()
+    vi.setSystemTime(110_000)
+    await stuffStats.fetchStuffStats(note, pubkey)
+
+    const [, filters] = mocks.fetchEvents.mock.lastCall!
+    expect(filters).toContainEqual(expect.objectContaining({ authors: [pubkey] }))
+    expect(filters.every((filter: Filter) => filter.since === undefined)).toBe(true)
   })
 })

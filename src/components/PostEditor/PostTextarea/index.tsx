@@ -1,13 +1,14 @@
+import ClickableCard from '@/components/ClickableCard'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseEditorJsonToText } from '@/lib/tiptap'
+import { useInstalledCommands } from '@/providers/InstalledCommandsProvider'
 import { cn } from '@/lib/utils'
 import customEmojiService from '@/services/custom-emoji.service'
 import { TAccount, TEmoji } from '@/types'
 import Document from '@tiptap/extension-document'
 import { HardBreak } from '@tiptap/extension-hard-break'
-import History from '@tiptap/extension-history'
 import Paragraph from '@tiptap/extension-paragraph'
-import Placeholder from '@tiptap/extension-placeholder'
+import { Placeholder, UndoRedo } from '@tiptap/extensions'
 import Text from '@tiptap/extension-text'
 import { TextSelection } from '@tiptap/pm/state'
 import { Content, EditorContent, useEditor } from '@tiptap/react'
@@ -16,6 +17,7 @@ import {
   Dispatch,
   forwardRef,
   SetStateAction,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -23,10 +25,14 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ClipboardAndDropHandler } from './ClipboardAndDropHandler'
+import { PreserveComposition } from './PreserveComposition'
 import Emoji from './Emoji'
 import emojiSuggestion from './Emoji/suggestion'
 import Mention from './Mention'
 import mentionSuggestion from './Mention/suggestion'
+import { NipCdInvocationDecoration } from './NipCd/invocation-decoration'
+import { NipCdInvocation } from './NipCd/invocation-node'
+import { closeNipCdSuggestion, NipCdSuggestion, TNipCdEditorContext } from './NipCd/suggestion'
 import PostAccountSelector from '../PostAccountSelector'
 import Preview from './Preview'
 
@@ -54,6 +60,7 @@ const PostTextarea = forwardRef<
     onPostAsAccountChange?: (account: TAccount) => void
     allowAnonymous?: boolean
     previewPubkey?: string
+    nipCdContext?: TNipCdEditorContext
   }
 >(
   (
@@ -71,14 +78,16 @@ const PostTextarea = forwardRef<
       postAsAccount,
       onPostAsAccountChange,
       allowAnonymous,
-      previewPubkey
+      previewPubkey,
+      nipCdContext
     },
     ref
   ) => {
     const { t } = useTranslation()
+    const installedCommands = useInstalledCommands()
+    const nipCdContextRef = useRef(nipCdContext)
+    const installedCommandsRef = useRef(installedCommands)
     const [tabValue, setTabValue] = useState('edit')
-    const editContentRef = useRef<HTMLDivElement>(null)
-    const [previewHeight, setPreviewHeight] = useState<number>()
     const [isDraggingFile, setIsDraggingFile] = useState(false)
     // Keep the tabs and the (mobile) action buttons on one row when they fit;
     // when a long translation would crowd them, stack the buttons above the tabs.
@@ -111,8 +120,9 @@ const PostTextarea = forwardRef<
         Document,
         Paragraph,
         Text,
-        History,
+        UndoRedo,
         HardBreak,
+        PreserveComposition,
         Placeholder.configure({
           placeholder:
             placeholder ??
@@ -127,6 +137,12 @@ const PostTextarea = forwardRef<
           // it with the suggestion trigger (`@`) on Backspace, which leaves an
           // unexpected character behind and can put the caret on its wrong side.
           deleteTriggerWithBackspace: true
+        }),
+        NipCdInvocation,
+        NipCdInvocationDecoration,
+        NipCdSuggestion.configure({
+          getContext: () => nipCdContextRef.current,
+          getInstalledCommands: () => installedCommandsRef.current
         }),
         ClipboardAndDropHandler.configure({
           onUploadStart: (file, cancel) => {
@@ -165,6 +181,50 @@ const PostTextarea = forwardRef<
         setText(parseEditorJsonToText(props.editor.getJSON()))
       }
     })
+
+    useLayoutEffect(() => {
+      nipCdContextRef.current = nipCdContext
+      if (editor && !editor.isDestroyed) closeNipCdSuggestion(editor)
+    }, [editor, nipCdContext])
+
+    useLayoutEffect(() => {
+      installedCommandsRef.current = installedCommands
+    }, [installedCommands])
+
+    // Focus the input once the composer mounts so the user can start typing
+    // right after pressing "Post". Defer to the next frame because Radix Dialog
+    // moves focus into the modal while it opens; focusing synchronously here
+    // would be overridden by that focus management.
+    useEffect(() => {
+      if (!editor) return
+      const frame = requestAnimationFrame(() => {
+        if (!editor.isDestroyed) editor.commands.focus()
+      })
+      return () => cancelAnimationFrame(frame)
+    }, [editor])
+
+    useEffect(() => {
+      const viewport = window.visualViewport
+      if (!editor || !viewport) return
+      let frame = 0
+      const revealCaret = () => {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          // Wait until the modal has resized for the keyboard, then scroll the
+          // selection within its content area rather than the whole editable.
+          if (!editor.isDestroyed && editor.isFocused) editor.commands.scrollIntoView()
+        })
+      }
+      viewport.addEventListener('resize', revealCaret)
+      viewport.addEventListener('scroll', revealCaret)
+      editor.on('focus', revealCaret)
+      return () => {
+        cancelAnimationFrame(frame)
+        viewport.removeEventListener('resize', revealCaret)
+        viewport.removeEventListener('scroll', revealCaret)
+        editor.off('focus', revealCaret)
+      }
+    }, [editor])
 
     useImperativeHandle(ref, () => ({
       appendText: (text: string, addNewline = false) => {
@@ -239,15 +299,10 @@ const PostTextarea = forwardRef<
       <Tabs
         defaultValue="edit"
         value={tabValue}
-        onValueChange={(value) => {
-          if (value === 'preview') {
-            const height = editContentRef.current?.getBoundingClientRect().height
-            if (height) setPreviewHeight(height)
-          }
-          setTabValue(value)
-        }}
+        className="flex flex-1 flex-col"
+        onValueChange={setTabValue}
       >
-        <div className="px-5 pt-3 sm:px-6">
+        <div className="bg-background sticky top-0 z-20 shrink-0 px-5 pt-3 sm:px-6">
           <div
             ref={headerRef}
             className={cn('flex gap-2', stackActions ? 'flex-col-reverse gap-1' : 'items-center')}
@@ -278,7 +333,10 @@ const PostTextarea = forwardRef<
             )}
           </div>
         </div>
-        <TabsContent ref={editContentRef} value="edit" className="mt-0">
+        <TabsContent
+          value="edit"
+          className="mt-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col sm:min-h-64"
+        >
           {postAsAccount && onPostAsAccountChange && (
             <PostAccountSelector
               value={postAsAccount}
@@ -286,8 +344,11 @@ const PostTextarea = forwardRef<
               allowAnonymous={allowAnonymous}
             />
           )}
-          <div className="relative">
-            <EditorContent className="tiptap" editor={editor} />
+          <div className="relative flex flex-1 flex-col">
+            <EditorContent
+              className="tiptap flex flex-1 flex-col [&>.tiptap]:flex-1"
+              editor={editor}
+            />
             {isDraggingFile && (
               <div className="pointer-events-none absolute inset-0 z-10 px-5 py-2 sm:px-6">
                 <div className="bg-background/80 text-primary flex h-full w-full flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed border-current backdrop-blur-xs">
@@ -298,16 +359,16 @@ const PostTextarea = forwardRef<
             )}
           </div>
         </TabsContent>
-        <TabsContent
-          value="preview"
-          className="mt-0 overflow-y-auto overscroll-contain"
-          style={previewHeight ? { height: previewHeight } : undefined}
-          onClick={() => {
-            setTabValue('edit')
-            editor.commands.focus()
-          }}
-        >
-          <Preview content={text} pubkey={previewPubkey} className={className} />
+        <TabsContent value="preview" asChild className="mt-0 flex-1 sm:min-h-64">
+          <ClickableCard
+            onClick={() => {
+              if (window.getSelection()?.toString()) return
+              setTabValue('edit')
+              editor.commands.focus()
+            }}
+          >
+            <Preview content={text} pubkey={previewPubkey} className={className} />
+          </ClickableCard>
         </TabsContent>
       </Tabs>
     )
