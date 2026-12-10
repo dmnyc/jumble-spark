@@ -1,5 +1,6 @@
 import Icon from '@/assets/Icon'
 import Logo from '@/assets/Logo'
+import SparkLogo from '@/assets/SparkLogo'
 import { SidebarSignerApprovalIndicator } from '@/components/SignerApprovalIndicator'
 import { IS_COMMUNITY_MODE } from '@/constants'
 import { cn } from '@/lib/utils'
@@ -57,11 +58,14 @@ export default function PrimaryPageSidebar() {
           </button>
         ) : (
           <button
-            className="mb-4 w-full cursor-pointer px-4 transition-opacity hover:opacity-80"
+            className="mb-4 flex w-full cursor-pointer items-start justify-center px-4 transition-opacity hover:opacity-80"
             onClick={() => navigate('home')}
             aria-label="Go to home"
           >
-            <Logo />
+            <span className="inline-flex items-start gap-[3px]">
+              <Logo className="w-[116px] shrink-0" />
+              <SparkLogo className="w-3.5 shrink-0" />
+            </span>
           </button>
         )}
         <HomeButton collapse={sidebarCollapse} />
