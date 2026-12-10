@@ -24,6 +24,8 @@ module.exports = {
     '!node_modules/**/*',
     'node_modules/ws/**/*'
   ],
+  // Only pure-JS `ws` is packaged from node_modules; skip rebuilding unused transitive native addons (e.g. better-sqlite3 from breez-sdk-spark).
+  npmRebuild: false,
   asar: true,
   mac: {
     category: 'public.app-category.social-networking',
