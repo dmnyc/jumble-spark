@@ -331,7 +331,8 @@ export function PageManager({ maxStackSize = 5 }: { maxStackSize?: number }) {
           <NotificationProvider>
             <div
               className={cn(
-                !enableSingleColumnLayout && 'bg-surface-background flex flex-col items-center',
+                !enableSingleColumnLayout &&
+                  'theme-shell-outer bg-surface-background flex flex-col items-center',
                 isSmallScreen && 'safe-area-x'
               )}
               style={
@@ -343,7 +344,8 @@ export function PageManager({ maxStackSize = 5 }: { maxStackSize?: number }) {
               <div
                 className={cn(
                   'w-full',
-                  !enableSingleColumnLayout && 'bg-surface-background flex h-(--vh) max-w-[1920px]',
+                  !enableSingleColumnLayout &&
+                    'theme-shell-outer bg-surface-background flex h-(--vh) max-w-[1920px]',
                   enableSingleColumnLayout && !isSmallScreen && 'wide:justify-around flex'
                 )}
               >
@@ -376,7 +378,7 @@ export function PageManager({ maxStackSize = 5 }: { maxStackSize?: number }) {
                     !enableSingleColumnLayout && themeSetting !== 'pure-black' && 'gap-2 py-2 pe-2',
                     enableSingleColumnLayout &&
                       !isSmallScreen &&
-                      'bg-background wide:w-[640px] wide:flex-auto wide:shrink-0 min-h-screen w-0 flex-1 border-x'
+                      'theme-single-column bg-background wide:w-[640px] wide:flex-auto wide:shrink-0 min-h-screen w-0 flex-1 border-x'
                   )}
                 >
                   <div

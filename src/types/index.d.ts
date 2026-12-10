@@ -83,6 +83,40 @@ export type TConfig = {
 export type TThemeSetting = 'light' | 'dark' | 'system' | 'pure-black'
 export type TTheme = 'light' | 'dark' | 'pure-black'
 
+export type TCustomThemeBackgroundMode = 'cover' | 'tile' | 'contain'
+
+export type TCustomThemeFont = {
+  family: string
+  url?: string
+}
+
+export type TCustomThemeBackground = {
+  url: string
+  mode: TCustomThemeBackgroundMode
+  mimeType?: string
+  dimensions?: string
+}
+
+export type TCustomTheme = {
+  id: string
+  title: string
+  colors: {
+    background: string
+    text: string
+    primary: string
+  }
+  fonts?: {
+    body?: TCustomThemeFont
+    title?: TCustomThemeFont
+  }
+  backgroundImage?: TCustomThemeBackground
+  dTag?: string
+  sourcePubkey?: string
+  sourceKind?: number
+  eventId?: string
+  updatedAt: number
+}
+
 export type TDraftEvent = Pick<Event, 'content' | 'created_at' | 'kind' | 'tags'>
 
 export type TNip07 = {

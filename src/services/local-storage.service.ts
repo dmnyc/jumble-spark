@@ -17,6 +17,7 @@ import {
   TPrimaryColor
 } from '@/constants'
 import { getAccountMigrationPriority, isSameAccount } from '@/lib/account'
+import { isValidStoredCustomTheme } from '@/lib/custom-theme'
 import { getNativeStorageBridge } from '@/lib/native-storage'
 import { isAndroid } from '@/lib/platform'
 import { supportsDirectMessages } from '@/lib/platform-capabilities'
@@ -25,6 +26,7 @@ import { isTorBrowser } from '@/lib/utils'
 import {
   TAccount,
   TAccountPointer,
+  TCustomTheme,
   TEmoji,
   TFeedInfo,
   TFeedTabConfig,
@@ -75,6 +77,8 @@ class LocalStorageService {
   private sidebarCollapse: boolean = false
   private showWalletInSidebar: boolean = true
   private primaryColor: TPrimaryColor = 'DEFAULT'
+  private customThemes: TCustomTheme[] = []
+  private activeCustomThemeId: string | null | undefined = undefined
   private enableSingleColumnLayout: boolean = true
   private showFeedTopics: boolean = true
   private showFeedPopularNotes: boolean = true
@@ -397,6 +401,25 @@ class LocalStorageService {
 
     this.primaryColor =
       (window.localStorage.getItem(StorageKey.PRIMARY_COLOR) as TPrimaryColor) ?? 'DEFAULT'
+
+    const customThemesStr = window.localStorage.getItem(StorageKey.CUSTOM_THEMES)
+    if (customThemesStr) {
+      try {
+        const parsed = JSON.parse(customThemesStr)
+        this.customThemes = Array.isArray(parsed) ? parsed.filter(isValidStoredCustomTheme) : []
+      } catch {
+        this.customThemes = []
+      }
+    }
+
+    const activeCustomThemeIdRaw = window.localStorage.getItem(StorageKey.ACTIVE_CUSTOM_THEME_ID)
+    if (activeCustomThemeIdRaw === null) {
+      this.activeCustomThemeId = undefined
+    } else if (activeCustomThemeIdRaw === '') {
+      this.activeCustomThemeId = null
+    } else {
+      this.activeCustomThemeId = activeCustomThemeIdRaw
+    }
 
     this.enableSingleColumnLayout =
       window.localStorage.getItem(StorageKey.ENABLE_SINGLE_COLUMN_LAYOUT) !== 'false'
@@ -1325,6 +1348,24 @@ class LocalStorageService {
   setPrimaryColor(color: TPrimaryColor) {
     this.primaryColor = color
     window.localStorage.setItem(StorageKey.PRIMARY_COLOR, color)
+  }
+
+  getCustomThemes(): TCustomTheme[] {
+    return this.customThemes
+  }
+
+  setCustomThemes(themes: TCustomTheme[]) {
+    this.customThemes = themes
+    window.localStorage.setItem(StorageKey.CUSTOM_THEMES, JSON.stringify(themes))
+  }
+
+  getActiveCustomThemeId(): string | null | undefined {
+    return this.activeCustomThemeId
+  }
+
+  setActiveCustomThemeId(id: string | null) {
+    this.activeCustomThemeId = id
+    window.localStorage.setItem(StorageKey.ACTIVE_CUSTOM_THEME_ID, id ?? '')
   }
 
   getEnableSingleColumnLayout() {

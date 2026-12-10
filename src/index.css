@@ -427,3 +427,54 @@ html[dir='rtl'] .markdown-table-scroll {
     transform: translate(-1px, -1px) rotate(-1deg);
   }
 }
+
+/* Custom themes (Ditto / Sidecar kind:16767 & kind:36767) */
+html.has-custom-theme {
+  font-family: var(--custom-theme-font-body, var(--font-sans)), var(--font-sans);
+}
+
+html.has-custom-theme h1,
+html.has-custom-theme h2,
+html.has-custom-theme h3,
+html.has-custom-theme .font-theme-title {
+  font-family:
+    var(--custom-theme-font-title, var(--custom-theme-font-body, var(--font-sans))),
+    var(--font-sans);
+}
+
+html.has-custom-theme-bg {
+  background-color: hsl(var(--surface-background));
+}
+
+html.has-custom-theme-bg::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: hsl(var(--surface-background));
+  background-image: var(--custom-theme-bg-image);
+  background-size: var(--custom-theme-bg-size, cover);
+  background-repeat: var(--custom-theme-bg-repeat, no-repeat);
+  background-position: var(--custom-theme-bg-position, center);
+}
+
+html.has-custom-theme-bg body,
+html.has-custom-theme-bg .theme-shell-outer {
+  background-color: transparent !important;
+}
+
+html.has-custom-theme-bg #primary-page-panel,
+html.has-custom-theme-bg #secondary-page-panel,
+html.has-custom-theme-bg .theme-single-column {
+  background-color: hsl(var(--background) / 0.84) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+html.has-custom-theme-bg .theme-titlebar {
+  background-color: hsl(var(--background) / 0.78) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
