@@ -144,7 +144,7 @@ export default function Profile({ id }: { id?: string }) {
               <TextWithEmojis
                 text={username}
                 emojis={emojis}
-                className="truncate text-xl font-semibold select-text"
+                className="font-theme-title truncate text-xl font-semibold select-text"
               />
               <TrustScoreBadge pubkey={pubkey} />
               {isFollowingYou && (

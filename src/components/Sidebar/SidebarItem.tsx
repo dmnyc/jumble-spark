@@ -25,7 +25,7 @@ const SidebarItem = forwardRef<
       {...props}
     >
       {children}
-      {!collapse && <div>{t(description ?? title)}</div>}
+      {!collapse && <div className="font-theme-title">{t(description ?? title)}</div>}
     </Button>
   )
 })

@@ -2,6 +2,7 @@ import 'yet-another-react-lightbox/styles.css'
 import './index.css'
 
 import DialogHost from '@/components/DialogHost'
+import CustomThemeSync from '@/components/CustomThemeSync'
 import EmojiDetailDialog from '@/components/EmojiDetailDialog'
 import KeySyncRequestHandler from '@/components/KeySyncRequestDialog'
 import { MobileSignerApprovalIndicator } from '@/components/SignerApprovalIndicator'
@@ -71,6 +72,7 @@ export default function App(): React.JSX.Element {
                                                     </InstalledCommandsProvider>
                                                     <SystemNotificationPermissionPrompt />
                                                     <KeySyncRequestHandler />
+                                                    <CustomThemeSync />
                                                     <EmojiDetailDialog />
                                                     <MobileSignerApprovalIndicator />
                                                     <DialogHost />

@@ -5,12 +5,12 @@ import { Toaster as Sonner } from 'sonner'
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const { themeSetting } = useTheme()
+  const { theme, themeSetting, activeCustomTheme } = useTheme()
   const { t, i18n } = useTranslation()
 
   return (
     <Sonner
-      theme={themeSetting === 'pure-black' ? 'dark' : themeSetting}
+      theme={activeCustomTheme ? (theme === 'light' ? 'light' : 'dark') : themeSetting === 'pure-black' ? 'dark' : themeSetting}
       className="toaster group"
       richColors
       closeButton

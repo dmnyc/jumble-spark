@@ -12,7 +12,7 @@ export function Titlebar({
   return (
     <div
       className={cn(
-        'bg-background sticky top-0 z-40 h-12 w-full select-none [&_svg]:size-5 [&_svg]:shrink-0',
+        'theme-titlebar bg-background sticky top-0 z-40 h-12 w-full select-none [&_svg]:size-5 [&_svg]:shrink-0',
         !hideBottomBorder && 'border-b',
         className
       )}
@@ -48,7 +48,7 @@ export function ThreeSectionTitlebar({
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-center px-1">
           {typeof center === 'string' ? (
-            <div className="truncate text-lg font-semibold">{center}</div>
+            <div className="font-theme-title truncate text-lg font-semibold">{center}</div>
           ) : (
             center
           )}
