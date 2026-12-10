@@ -139,7 +139,9 @@ const FeedSwitcherTrigger = forwardRef<
       {...props}
     >
       <div className="shrink-0">{icon}</div>
-      <div className={cn('truncate font-semibold', compact ? 'text-sm' : 'text-lg')}>{title}</div>
+      <div className={cn('font-theme-title truncate font-semibold', compact ? 'text-sm' : 'text-lg')}>
+        {title}
+      </div>
       {clickable && <ChevronDown className={compact ? 'size-3!' : ''} />}
     </div>
   )

@@ -170,7 +170,7 @@ export function SecondaryPageTitlebar({
       hideBottomBorder={hideBottomBorder}
     >
       {hideBackButton ? (
-        <div className="flex w-fit items-center gap-2 truncate ps-3 text-lg font-semibold">
+        <div className="font-theme-title flex w-fit items-center gap-2 truncate ps-3 text-lg font-semibold">
           {title}
         </div>
       ) : (
@@ -207,7 +207,7 @@ function BackButtonWithTitle({ children }: { children?: React.ReactNode }) {
       onClick={() => pop()}
     >
       <ChevronLeft className="rtl:-scale-x-100" />
-      <div className="truncate text-lg font-semibold">{children}</div>
+      <div className="font-theme-title truncate text-lg font-semibold">{children}</div>
     </Button>
   )
 }

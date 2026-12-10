@@ -134,7 +134,7 @@ const PrimaryPageLayout = forwardRef(
           <div className="flex h-full items-center justify-between gap-1">
             <div className="flex min-w-0 items-center gap-2 ps-3">
               {icon}
-              <div className="truncate text-lg font-semibold">{title}</div>
+              <div className="font-theme-title truncate text-lg font-semibold">{title}</div>
             </div>
             <div className="flex shrink-0 items-center gap-1">{controls}</div>
           </div>

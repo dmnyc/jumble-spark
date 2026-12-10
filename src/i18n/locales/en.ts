@@ -1442,6 +1442,79 @@ export default {
     Unsave: 'Unsave',
     'No saved commands yet': 'No saved commands yet',
     'Could not update saved commands': 'Could not update saved commands',
-    'Computing proof of work may take a long time.': 'Computing proof of work may take a long time.'
+    'Computing proof of work may take a long time.': 'Computing proof of work may take a long time.',
+    'Custom themes': 'Custom themes',
+    'Overridden while custom theme "{{title}}" is active.':
+      'Overridden while custom theme "{{title}}" is active.',
+    'Design, save, and import Nostr custom themes (kind:16767 & kind:36767).':
+      'Design, save, and import Nostr custom themes (kind:16767 & kind:36767).',
+    'Sync from Nostr': 'Sync from Nostr',
+    'New theme': 'New theme',
+    'Import by naddr1... or npub1...': 'Import by naddr1... or npub1...',
+    'Found {{count}} theme(s)': 'Found {{count}} theme(s)',
+    'Import & apply': 'Import & apply',
+    'No saved custom themes yet': 'No saved custom themes yet',
+    'Create your own theme design or paste a Nostr theme naddr or npub above to get started.':
+      'Create your own theme design or paste a Nostr theme naddr or npub above to get started.',
+    Local: 'Local',
+    'Sync design to Nostr (kind:36767)': 'Sync design to Nostr (kind:36767)',
+    'Publish as active profile theme (kind:16767)': 'Publish as active profile theme (kind:16767)',
+    'Copy shareable naddr': 'Copy shareable naddr',
+    'Edit theme': 'Edit theme',
+    'Duplicate theme': 'Duplicate theme',
+    'Delete theme': 'Delete theme',
+    'Edit custom theme': 'Edit custom theme',
+    'Create custom theme': 'Create custom theme',
+    'Published as Nostr custom theme events (kind:16767 & kind:36767).':
+      'Published as Nostr custom theme events (kind:16767 & kind:36767).',
+    'Custom Theme Preview': 'Custom Theme Preview',
+    Accent: 'Accent',
+    'Notes, profiles, and sidebars adapt smoothly to your palette and typography.':
+      'Notes, profiles, and sidebars adapt smoothly to your palette and typography.',
+    'Theme name': 'Theme name',
+    'e.g. Speakeasy': 'e.g. Speakeasy',
+    'Theme ID (d tag)': 'Theme ID (d tag)',
+    Colors: 'Colors',
+    Contrast: 'Contrast',
+    Background: 'Background',
+    Primary: 'Primary',
+    'Typography (optional)': 'Typography (optional)',
+    'Body font': 'Body font',
+    'Title font': 'Title font',
+    'Font family (e.g. Manrope)': 'Font family (e.g. Manrope)',
+    'Font family (e.g. Playfair Display)': 'Font family (e.g. Playfair Display)',
+    'Background image (optional)': 'Background image (optional)',
+    Cover: 'Cover',
+    Tile: 'Tile',
+    Contain: 'Contain',
+    'Remember on Nostr': 'Remember on Nostr',
+    'Publish as a shareable theme definition (kind:36767) to your relays.':
+      'Publish as a shareable theme definition (kind:36767) to your relays.',
+    'Set as profile theme on Nostr': 'Set as profile theme on Nostr',
+    'Publish as your active profile theme (kind:16767) when applying.':
+      'Publish as your active profile theme (kind:16767) when applying.',
+    'Save design': 'Save design',
+    'Save & apply': 'Save & apply',
+    'Please enter valid hex colors (e.g. #0a0118).': 'Please enter valid hex colors (e.g. #0a0118).',
+    'Body font URL must be a valid HTTPS URL.': 'Body font URL must be a valid HTTPS URL.',
+    'Title font URL must be a valid HTTPS URL.': 'Title font URL must be a valid HTTPS URL.',
+    'Background image URL must be a valid HTTPS URL.':
+      'Background image URL must be a valid HTTPS URL.',
+    'Theme saved and published as your active profile theme':
+      'Theme saved and published as your active profile theme',
+    'Theme saved and synced to Nostr': 'Theme saved and synced to Nostr',
+    'Theme saved locally': 'Theme saved locally',
+    'Theme synced to Nostr (kind:36767)': 'Theme synced to Nostr (kind:36767)',
+    'Published as your active profile theme (kind:16767)':
+      'Published as your active profile theme (kind:16767)',
+    'Theme naddr copied to clipboard': 'Theme naddr copied to clipboard',
+    'No themes found on your Nostr relays yet': 'No themes found on your Nostr relays yet',
+    'Synced {{count}} theme(s) from Nostr': 'Synced {{count}} theme(s) from Nostr',
+    'Enter a valid theme naddr, npub, nprofile, or hex pubkey':
+      'Enter a valid theme naddr, npub, nprofile, or hex pubkey',
+    'No themes found for that address': 'No themes found for that address',
+    'Imported and applied "{{title}}"': 'Imported and applied "{{title}}"',
+    'Saved "{{title}}" to your themes': 'Saved "{{title}}" to your themes',
+    'Removed "{{title}}"': 'Removed "{{title}}"'
   }
 }

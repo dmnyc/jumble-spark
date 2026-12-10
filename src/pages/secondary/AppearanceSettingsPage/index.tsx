@@ -1,3 +1,4 @@
+import CustomThemeSection from '@/components/CustomThemeSection'
 import { SettingsPageContainer, SettingsSection } from '@/components/ui/settings'
 import { PRIMARY_COLORS, PROFILE_PICTURE_AUTO_LOAD_POLICY, TPrimaryColor } from '@/constants'
 import SecondaryPageLayout from '@/layouts/SecondaryPageLayout'
@@ -47,7 +48,8 @@ const WALLET_SIDEBAR_OPTIONS = [
 const AppearanceSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
   const { t } = useTranslation()
   const { isSmallScreen } = useScreenSize()
-  const { themeSetting, setThemeSetting, primaryColor, setPrimaryColor } = useTheme()
+  const { themeSetting, setThemeSetting, primaryColor, setPrimaryColor, activeCustomTheme } =
+    useTheme()
   const { profilePictureAutoLoadPolicy, setProfilePictureAutoLoadPolicy } = useContentPolicy()
   const {
     enableSingleColumnLayout,
@@ -66,7 +68,7 @@ const AppearanceSettingsPage = forwardRef(({ index }: { index?: number }, ref) =
             {THEMES.map(({ key, label, icon }) => (
               <OptionTile
                 key={key}
-                isSelected={themeSetting === key}
+                isSelected={!activeCustomTheme && themeSetting === key}
                 icon={icon}
                 label={t(label)}
                 onClick={() => setThemeSetting(key)}
@@ -75,12 +77,23 @@ const AppearanceSettingsPage = forwardRef(({ index }: { index?: number }, ref) =
           </div>
         </SettingsSection>
 
+        <SettingsSection title={t('Custom themes')}>
+          <CustomThemeSection />
+        </SettingsSection>
+
         <SettingsSection title={t('Primary color')}>
-          <div className="grid grid-cols-4 gap-2">
+          {activeCustomTheme && (
+            <p className="mb-2 text-xs text-muted-foreground">
+              {t('Overridden while custom theme "{{title}}" is active.', {
+                title: activeCustomTheme.title
+              })}
+            </p>
+          )}
+          <div className={cn('grid grid-cols-4 gap-2', activeCustomTheme && 'opacity-60')}>
             {Object.entries(PRIMARY_COLORS).map(([key, config]) => (
               <ColorTile
                 key={key}
-                isSelected={primaryColor === key}
+                isSelected={!activeCustomTheme && primaryColor === key}
                 color={`hsl(${config.light.primary})`}
                 label={t(config.name)}
                 onClick={() => setPrimaryColor(key as TPrimaryColor)}
