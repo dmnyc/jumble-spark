@@ -1,12 +1,14 @@
+import { openExternalUrl } from '@/lib/native-system'
+import { copyText } from '@/lib/native-system'
 import { useSecondaryPage } from '@/PageManager'
 import { Button } from '@/components/ui/button'
-import { Drawer, DrawerContent } from '@/components/ui/drawer'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { Modal, ModalContent } from '@/components/ui/modal'
 import { isBlossomUri } from '@/lib/blossom-uri'
 import { toExternalContent } from '@/lib/link'
 import { getSafeExternalUrl, truncateUrl } from '@/lib/url'
@@ -48,7 +50,7 @@ export default function ExternalLink({
   }, [url, isBlossom, allowInsecureConnection])
 
   const openInNewTab = () => {
-    if (safeUrl) window.open(safeUrl, '_blank', 'noreferrer')
+    if (safeUrl) openExternalUrl(safeUrl)
   }
 
   const handleOpenLink = (e: React.MouseEvent) => {
@@ -71,7 +73,7 @@ export default function ExternalLink({
 
   const handleCopyLink = (e: React.MouseEvent) => {
     e.stopPropagation()
-    navigator.clipboard.writeText(url)
+    copyText(url)
     toast.success(t('Copied to Clipboard'))
     if (isSmallScreen) {
       setIsDrawerOpen(false)
@@ -139,8 +141,8 @@ export default function ExternalLink({
     return (
       <>
         {trigger}
-        <Drawer open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
-          <DrawerContent title={t('Open link')}>
+        <Modal open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
+          <ModalContent title={t('Open link')}>
             <div className="py-2">
               {safeUrl && (
                 <Button
@@ -171,8 +173,8 @@ export default function ExternalLink({
                 </Button>
               )}
             </div>
-          </DrawerContent>
-        </Drawer>
+          </ModalContent>
+        </Modal>
       </>
     )
   }

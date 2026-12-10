@@ -1,5 +1,7 @@
 import { ExtendedKind } from '@/constants'
 import { getEventAuthorPubkey, isMentioningMutedUsers } from '@/lib/event'
+import { isNip34EventKind } from '@/lib/nip34'
+import { parseNipCdDefinition } from '@/lib/nip-cd'
 import { cn } from '@/lib/utils'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
 import { useMuteList } from '@/providers/MuteListProvider'
@@ -16,6 +18,7 @@ import HighlightPreview from './HighlightPreview'
 import LiveEventPreview from './LiveEventPreview'
 import LongFormArticlePreview from './LongFormArticlePreview'
 import NormalContentPreview from './NormalContentPreview'
+import Nip34EventPreview from './Nip34EventPreview'
 import PictureNotePreview from './PictureNotePreview'
 import PollPreview from './PollPreview'
 import ReactionPreview from './ReactionPreview'
@@ -60,6 +63,32 @@ export default function ContentPreview({
     return (
       <div className={cn('pointer-events-none', className)}>
         [{t('This note mentions a user you muted')}]
+      </div>
+    )
+  }
+
+  if (isNip34EventKind(event.kind)) {
+    return <Nip34EventPreview event={event} className={className} />
+  }
+
+  if (event.kind === ExtendedKind.NIP_CD_COMMAND) {
+    const command = parseNipCdDefinition(event)
+    const title = command?.title.trim()
+    return (
+      <div className={cn('pointer-events-none min-w-0 truncate', className)}>
+        <span>[{t('Slash command')}]</span>
+        {command && (
+          <>
+            {' '}
+            <bdi className="font-medium">/{command.command}</bdi>
+          </>
+        )}
+        {title && title.toLowerCase() !== command?.command.toLowerCase() && (
+          <>
+            {' · '}
+            <bdi>{title}</bdi>
+          </>
+        )}
       </div>
     )
   }

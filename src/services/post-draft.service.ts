@@ -1,6 +1,7 @@
 import { deleteDraftEventCache } from '@/lib/draft-event'
 import { formatError } from '@/lib/error'
 import { minePow } from '@/lib/event'
+import { PublishAttempt } from '@/lib/publish-attempt'
 import client from '@/services/client.service'
 import indexedDb from '@/services/indexed-db.service'
 import threadService from '@/services/thread.service'
@@ -12,6 +13,7 @@ import {
   TPostDraftUnsigned
 } from '@/types/post-draft'
 import type { Event as NostrEvent, VerifiedEvent } from 'nostr-tools'
+import { validateEvent } from 'nostr-tools'
 import { useEffect, useState } from 'react'
 
 export type TSignedDraftInput = Omit<
@@ -21,7 +23,7 @@ export type TSignedDraftInput = Omit<
 
 /**
  * Everything needed to take an unsigned, already-persisted draft through the
- * relay-lookup → sign → pending → publish pipeline. The signer is built by the
+ * parallel relay lookup/signing → pending → publish pipeline. The signer is built by the
  * renderer (it may require NIP-07/bunker interaction) and handed in.
  */
 export type TSendInput = {
@@ -43,6 +45,7 @@ class PostDraftService extends EventTarget {
 
   private map = new Map<string, TPostDraft>()
   private inflight = new Set<string>()
+  private preparing = new Map<string, { attempt: PublishAttempt; originalOwner?: string }>()
   private initialized = false
   private initPromise: Promise<void> | null = null
 
@@ -93,7 +96,7 @@ class PostDraftService extends EventTarget {
   list(pubkey: string, status?: TPostDraftStatus): TPostDraft[] {
     const items: TPostDraft[] = []
     for (const d of this.map.values()) {
-      if (d.pubkey !== pubkey) continue
+      if (this.visibleOwner(d) !== pubkey) continue
       if (status && d.status !== status) continue
       items.push(d)
     }
@@ -101,8 +104,20 @@ class PostDraftService extends EventTarget {
     return items
   }
 
+  private visibleOwner(draft: TPostDraft): string {
+    // Keep an in-progress send visible where it was started. An alternate
+    // author's failed record belongs to that author for signed-event retries.
+    return (
+      (draft.status === 'pending' && this.preparing.get(draft.id)?.originalOwner) || draft.pubkey
+    )
+  }
+
   get(id: string): TPostDraft | undefined {
     return this.map.get(id)
+  }
+
+  isSending(id: string): boolean {
+    return this.preparing.has(id) || this.map.get(id)?.status === 'pending'
   }
 
   /**
@@ -116,7 +131,7 @@ class PostDraftService extends EventTarget {
     const parentId = typeof parentStuff === 'string' ? undefined : parentStuff.id
     const parentCoordinate = typeof parentStuff === 'string' ? parentStuff : undefined
     for (const d of this.map.values()) {
-      if (d.pubkey !== pubkey || d.status !== 'draft') continue
+      if (d.pubkey !== pubkey || d.status !== 'draft' || this.preparing.has(d.id)) continue
       const u = d as TPostDraftUnsigned
       // A highlight draft isn't a plain reply — don't resume it as one.
       if (u.highlightedText) continue
@@ -129,7 +144,7 @@ class PostDraftService extends EventTarget {
   countByStatus(pubkey: string): Record<TPostDraftStatus, number> {
     const counts: Record<TPostDraftStatus, number> = { draft: 0, pending: 0, failed: 0 }
     for (const d of this.map.values()) {
-      if (d.pubkey !== pubkey) continue
+      if (this.visibleOwner(d) !== pubkey) continue
       counts[d.status]++
     }
     return counts
@@ -152,29 +167,36 @@ class PostDraftService extends EventTarget {
     return record
   }
 
-  /**
-   * Send an already-persisted draft: resolve its relays, sign it, move it into
-   * the immutable `pending` outbox, then broadcast — all in the background. The
-   * "Sending..." toast is surfaced immediately (via `publish-start`) and tracks
-   * the whole chain, so a failure in relay lookup or signing reports too. The
-   * caller persists the draft first (`saveDraft`) and closes the editor right
-   * after calling this; nothing here needs to be awaited.
-   *
-   * Relays are resolved BEFORE signing on purpose: signing is the last fallible
-   * step before the event becomes immutable, so the moment we have a signature
-   * we persist it as `pending` and never lose it (the signed-event-immutable
-   * rule). If signing/relay lookup fails, the record stays an editable `draft`.
-   */
-  async send(input: TSendInput): Promise<void> {
-    const promise = this.runSend(input)
-    // Surface the "Sending..." toast right away, covering relay lookup + signing
-    // + publish. Swallow the rejection on the returned handle so the fire-and-
-    // forget caller can't trigger an unhandled rejection; the toast owns the UI.
-    this.dispatchEvent(new CustomEvent('publish-start', { detail: { id: input.id, promise } }))
+  /** The editor has already saved this draft. Prepare, sign, and deliver it in the background. */
+  async send(id: string, prepare: () => Promise<TSendInput>): Promise<void> {
+    if (this.preparing.has(id) || this.inflight.has(id)) return
+    const attempt = new PublishAttempt()
+    this.preparing.set(id, { attempt, originalOwner: this.map.get(id)?.pubkey })
+    this.emitChange()
+    const release = () => {
+      if (this.preparing.get(id)?.attempt !== attempt) return
+      this.preparing.delete(id)
+      this.emitChange()
+    }
+    attempt.signal.addEventListener('abort', release, { once: true })
+
+    const promise = Promise.resolve()
+      .then(() => {
+        attempt.signal.throwIfAborted()
+        return prepare()
+      })
+      .then((input) => this.runSend(input, attempt))
+      .catch((error) => {
+        attempt.stopPreparing(error)
+        throw error
+      })
+      .finally(release)
+    this.dispatchEvent(new CustomEvent('publish-start', { detail: { id, promise, attempt } }))
     return promise.catch(() => {})
   }
 
-  private async runSend(input: TSendInput): Promise<void> {
+  private async runSend(input: TSendInput, attempt: PublishAttempt): Promise<void> {
+    attempt.signal.throwIfAborted()
     const {
       id,
       pubkey,
@@ -189,20 +211,33 @@ class PostDraftService extends EventTarget {
       highlightedText
     } = input
 
-    // Resolve the concrete relay set first (needs the user's relay context but
-    // not a signature), so once signing succeeds we go straight to pending.
-    const targetRelays = await client.determineTargetRelays(
-      { ...draftEvent, pubkey } as NostrEvent,
-      publishOptions
-    )
-
-    let signed: VerifiedEvent
-    if (minPow && minPow > 0) {
-      const mined = await minePow({ ...draftEvent, pubkey }, minPow)
-      signed = await signer.signEvent(mined)
-    } else {
-      signed = await signer.signEvent(draftEvent)
+    // Start signing immediately; relay discovery does not need a signature.
+    // Promise.all also observes both rejections if either operation fails first.
+    const [signed, targetRelays] = await Promise.all([
+      (async (): Promise<VerifiedEvent> => {
+        if (minPow && minPow > 0) {
+          attempt.setDifficulty(minPow)
+          let mined: Awaited<ReturnType<typeof minePow>>
+          try {
+            mined = await minePow({ ...draftEvent, pubkey }, minPow, attempt.signal)
+          } finally {
+            attempt.setDifficulty()
+          }
+          attempt.signal.throwIfAborted()
+          return signer.signEvent(mined)
+        }
+        return signer.signEvent(draftEvent)
+      })(),
+      client.determineTargetRelays({ ...draftEvent, pubkey } as NostrEvent, publishOptions)
+    ])
+    attempt.signal.throwIfAborted()
+    // External signers are a runtime boundary: the TypeScript return type does
+    // not guarantee the event contains tags (or the other required fields).
+    // Keep the editable draft when the signer returns an incomplete event.
+    if (!validateEvent(signed)) {
+      throw new Error('Signer returned an invalid event')
     }
+    attempt.beginBroadcast()
     deleteDraftEventCache(draftEvent)
 
     // Signed → persist as immutable pending, then broadcast.
@@ -309,7 +344,7 @@ class PostDraftService extends EventTarget {
   }
 
   async delete(id: string): Promise<void> {
-    if (this.inflight.has(id)) return
+    if (this.inflight.has(id) || this.isSending(id)) return
     await indexedDb.deletePostDraft(id)
     this.map.delete(id)
     this.emitChange()

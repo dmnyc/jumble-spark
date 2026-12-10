@@ -5,7 +5,23 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Safe areas belong to physical screen edges, including in RTL layouts.
+   Fixed/portal surfaces need their own insets; page padding does not reach them. */
+.safe-area-x {
+  padding-left: max(env(safe-area-inset-left, 0px), var(--safe-area-padding, 0px));
+  padding-right: max(env(safe-area-inset-right, 0px), var(--safe-area-padding, 0px));
+}
+
+.safe-area-x-margin {
+  margin-left: env(safe-area-inset-left, 0px);
+  margin-right: env(safe-area-inset-right, 0px);
+}
+
 @theme {
+  /* Preserve system fonts across changes to Tailwind's default font stack. */
+  --font-sans: ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+
   --breakpoint-wide: 1200px;
 
   --radius-lg: var(--radius);
@@ -199,6 +215,19 @@
   Custom utility-like classes kept outside @layer base so they win over
   Tailwind utilities in v4 (native CSS cascade layers: unlayered > any layer).
 */
+/* Radix and the lightbox share a body scroll lock and scrollbar compensation.
+   Lock the root too: single-column mode forces overflow-y: scroll on html,
+   which otherwise keeps the scrollbar alongside that compensation. */
+html:has(body[data-scroll-locked]) {
+  overflow: hidden !important;
+}
+
+/* The root owns the scroll lock. Keep body from becoming a separate scroll
+   container, which would make sticky titlebars scroll out of the viewport. */
+html body[data-scroll-locked] {
+  overflow: clip !important;
+}
+
 .clickable {
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
@@ -231,6 +260,37 @@
   pointer-events: none;
 }
 
+.nip-cd-invocation {
+  @apply text-primary;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.nip-cd-invocation-executor {
+  @apply text-muted-foreground;
+}
+
+button.nip-cd-invocation {
+  @apply rounded-xs transition-[color,background-color,box-shadow];
+}
+
+button.nip-cd-invocation .nip-cd-invocation-executor {
+  @apply transition-colors;
+}
+
+@media (hover: hover) {
+  button.nip-cd-invocation:enabled:hover {
+    --nip-cd-hover-background: color-mix(in srgb, var(--color-foreground) 14%, transparent);
+    background-color: var(--nip-cd-hover-background);
+    box-shadow: 0 0 0 2px var(--nip-cd-hover-background);
+    color: var(--color-foreground);
+  }
+
+  button.nip-cd-invocation:enabled:hover .nip-cd-invocation-executor {
+    color: color-mix(in srgb, var(--color-muted-foreground) 75%, var(--color-foreground));
+  }
+}
+
 /* Inline emoji atoms aren't painted by the native range selection; this
    decoration (added in the Emoji extension) gives them the OS selection color
    so they look selected together with the surrounding text. */
@@ -244,6 +304,52 @@
 }
 .scrollbar-hide::-webkit-scrollbar {
   display: none; /* Safari and Chrome */
+}
+
+.markdown-table-scroll {
+  --table-inset-start: var(--image-strip-bleed-start, var(--image-strip-bleed, 0px));
+  --table-inset-end: var(--image-strip-bleed, 0px);
+  --table-inset-left: var(--table-inset-start);
+  --table-inset-right: var(--table-inset-end);
+  margin-left: calc(-1 * var(--table-inset-left));
+  margin-right: calc(-1 * var(--table-inset-right));
+  padding-left: var(--table-inset-left);
+  padding-right: var(--table-inset-right);
+  overflow-x: auto;
+}
+
+/* The gutters follow the outer layout, even if the note's direction differs. */
+html[dir='rtl'] .markdown-table-scroll {
+  --table-inset-left: var(--table-inset-end);
+  --table-inset-right: var(--table-inset-start);
+}
+
+.markdown-table-scroll > table {
+  @apply text-foreground/85 m-0 w-max border-collapse text-sm leading-6 wrap-anywhere;
+}
+
+.markdown-table-scroll > table > thead {
+  @apply border-muted-foreground/40 border-b;
+}
+
+.markdown-table-scroll > table > tbody > tr:not(:last-child) {
+  @apply border-border border-b;
+}
+
+.markdown-table-scroll > table > :is(thead, tbody) > tr > :is(th, td) {
+  @apply max-w-96 px-3 py-2 text-start align-baseline;
+}
+
+.markdown-table-scroll > table > thead > tr > th {
+  @apply text-foreground align-bottom font-semibold;
+}
+
+.markdown-table-scroll > table > :is(thead, tbody) > tr > :first-child {
+  @apply ps-0;
+}
+
+.markdown-table-scroll > table > :is(thead, tbody) > tr > :last-child {
+  @apply pe-0;
 }
 
 /* Custom scrollbar styling */

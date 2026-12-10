@@ -1,14 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/services/local-storage.service', () => ({
-  default: {
-    getDefaultRelayUrls: () => [
-      'wss://default-1.example/',
-      'wss://default-2.example/',
-      'wss://default-3.example/',
-      'wss://default-4.example/'
-    ]
-  }
+  default: { getDefaultRelayUrls: () => ['wss://default.example/', 'wss://fallback.example/'] }
 }))
 
 import { getInteractionRelayUrls, mergeRelayUrls } from './relay'
@@ -44,83 +37,75 @@ describe('mergeRelayUrls', () => {
       'wss://seen-2.example/'
     ])
   })
-
-  it('normalizes trailing slashes and drops invalid URLs before deduplicating', () => {
-    expect(
-      mergeRelayUrls(
-        ['wss://nostr.wine', 'not a url', ''],
-        ['wss://nostr.wine/', 'wss://relay.ditto.pub']
-      )
-    ).toEqual(['wss://nostr.wine/', 'wss://relay.ditto.pub/'])
-  })
 })
 
 describe('getInteractionRelayUrls', () => {
-  it('includes seen-on relays ahead of default relays even when author read + default relays exceed 5', () => {
-    const urls = getInteractionRelayUrls({
-      authorReadRelays: [
-        'wss://read-1.example/',
-        'wss://read-2.example/',
-        'wss://read-3.example/',
-        'wss://read-4.example/'
-      ],
-      seenOnRelays: ['wss://seen-1.example', 'wss://read-2.example/'],
-      extraRelays: ['wss://root-hint.example/']
-    })
+  const authorRelays = Array.from({ length: 6 }, (_, index) => `wss://author${index}.example/`)
 
-    expect(urls).toEqual([
-      'wss://read-1.example/',
-      'wss://read-2.example/',
-      'wss://read-3.example/',
-      'wss://read-4.example/',
-      'wss://seen-1.example/',
-      'wss://default-1.example/',
-      'wss://default-2.example/',
-      'wss://default-3.example/',
-      'wss://root-hint.example/'
+  it('adds only distinct seen-on relays when the author list fills the base budget', () => {
+    expect(
+      getInteractionRelayUrls({
+        authorReadRelays: authorRelays,
+        seenOnRelays: ['wss://AUTHOR0.example', 'ftp://example.com/', '', 'wss://seen.example/'],
+        isProtected: false
+      })
+    ).toEqual([...authorRelays.slice(0, 5), 'wss://seen.example/'])
+  })
+
+  it('keeps the existing base budget when no extra seen-on relay is available', () => {
+    expect(
+      getInteractionRelayUrls({
+        authorReadRelays: [...authorRelays.slice(0, 3), 'https://AUTHOR0.example'],
+        seenOnRelays: ['wss://default.example', 'wss://author0.example/'],
+        isProtected: false
+      })
+    ).toEqual([...authorRelays.slice(0, 3), 'wss://default.example/', 'wss://fallback.example/'])
+  })
+
+  it('skips seen-on relays already selected as default fallbacks before applying the cap', () => {
+    const seenOnRelays = [
+      'wss://default.example',
+      'wss://fallback.example/',
+      'wss://seen1.example/',
+      'wss://seen2.example/',
+      'wss://seen3.example/',
+      'wss://seen4.example/'
+    ]
+    expect(
+      getInteractionRelayUrls({
+        authorReadRelays: authorRelays.slice(0, 3),
+        seenOnRelays,
+        isProtected: false
+      })
+    ).toEqual([
+      ...authorRelays.slice(0, 3),
+      'wss://default.example/',
+      'wss://fallback.example/',
+      ...seenOnRelays.slice(2, 5)
     ])
   })
 
-  it('caps author read relays at 5, seen-on relays at 3, and base relays at 8 total', () => {
-    const authorReadRelays = Array.from({ length: 10 }, (_, i) => `wss://read-${i + 1}.example/`)
-    const seenOnRelays = Array.from({ length: 5 }, (_, i) => `wss://seen-${i + 1}.example/`)
-    const urls = getInteractionRelayUrls({
-      authorReadRelays,
-      seenOnRelays
-    })
-
-    expect(urls).toEqual([
-      'wss://read-1.example/',
-      'wss://read-2.example/',
-      'wss://read-3.example/',
-      'wss://read-4.example/',
-      'wss://read-5.example/',
-      'wss://seen-1.example/',
-      'wss://seen-2.example/',
-      'wss://seen-3.example/'
-    ])
+  it('keeps an explicit root hint beyond the ordinary interaction cap', () => {
+    const seenOnRelays = Array.from({ length: 5 }, (_, index) => `wss://seen${index}.example/`)
+    expect(
+      getInteractionRelayUrls({
+        authorReadRelays: authorRelays,
+        seenOnRelays,
+        isProtected: false,
+        rootRelayUrls: ['wss://root.example/']
+      })
+    ).toEqual([...authorRelays.slice(0, 5), ...seenOnRelays.slice(0, 3), 'wss://root.example/'])
   })
 
-  it('prioritizes all seen-on relays without truncating them for protected events', () => {
-    const urls = getInteractionRelayUrls({
-      authorReadRelays: ['wss://author-1.example/'],
-      seenOnRelays: [
-        'wss://protected-1.example/',
-        'wss://protected-2.example/',
-        'wss://protected-3.example/',
-        'wss://protected-4.example/'
-      ],
-      defaultRelays: ['wss://default-1.example/'],
-      isProtected: true
-    })
-
-    expect(urls.slice(0, 4)).toEqual([
-      'wss://protected-1.example/',
-      'wss://protected-2.example/',
-      'wss://protected-3.example/',
-      'wss://protected-4.example/'
-    ])
-    expect(urls).toContain('wss://author-1.example/')
-    expect(urls).toContain('wss://default-1.example/')
+  it('keeps the existing protected relay selection without adding fallback targets', () => {
+    const seenOnRelays = Array.from({ length: 5 }, (_, index) => `wss://seen${index}.example/`)
+    expect(
+      getInteractionRelayUrls({
+        authorReadRelays: [...authorRelays.slice(0, 4), 'wss://author0.example', authorRelays[4]],
+        seenOnRelays,
+        isProtected: true,
+        rootRelayUrls: ['wss://root.example/']
+      })
+    ).toEqual([...authorRelays.slice(0, 4), ...seenOnRelays, 'wss://root.example/'])
   })
 })

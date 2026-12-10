@@ -8,6 +8,8 @@ import {
 
 export const JUMBLE_API_BASE_URL = 'https://api.jumble.social'
 
+export const SLOW_POW_WARNING_THRESHOLD = 20
+
 export const JUMBLE_BLOSSOM_SERVER = 'https://blossom.jumble.social/'
 
 export const RECOMMENDED_BLOSSOM_SERVERS = [
@@ -32,6 +34,7 @@ export const StorageKey = {
   DEFAULT_ZAP_COMMENT: 'defaultZapComment',
   QUICK_ZAP: 'quickZap',
   LAST_READ_NOTIFICATION_TIME_MAP: 'lastReadNotificationTimeMap',
+  MUTED_NOTE_NOTIFICATIONS: 'mutedNoteNotifications',
   ACCOUNT_FEED_INFO_MAP: 'accountFeedInfoMap',
   AUTOPLAY: 'autoplay',
   VIDEO_LOOP: 'videoLoop',
@@ -53,6 +56,10 @@ export const StorageKey = {
   SHOW_WALLET_IN_SIDEBAR: 'showWalletInSidebar',
   PRIMARY_COLOR: 'primaryColor',
   ENABLE_SINGLE_COLUMN_LAYOUT: 'enableSingleColumnLayout',
+  SHOW_FEED_TOPICS: 'showFeedTopics',
+  SHOW_FEED_POPULAR_NOTES: 'showFeedPopularNotes',
+  ENABLE_DM: 'enableDm',
+  USE_NIP22_REPLIES: 'useNip22Replies',
   FAVICON_URL_TEMPLATE: 'faviconUrlTemplate',
   FILTER_OUT_ONION_RELAYS: 'filterOutOnionRelays',
   ALLOW_INSECURE_CONNECTION: 'allowInsecureConnection',
@@ -78,6 +85,10 @@ export const StorageKey = {
   DM_BACKWARD_CURSOR_MAP: 'dmBackwardCursorMap',
   PROCESSED_SYNC_REQUEST_IDS: 'processedSyncRequestIds',
   DISABLE_NOTIFICATION_SYNC: 'disableNotificationSync',
+  SYSTEM_NOTIFICATIONS_ENABLED: 'systemNotificationsEnabled',
+  SYSTEM_GENERAL_NOTIFICATIONS_ENABLED: 'systemGeneralNotificationsEnabled',
+  SYSTEM_DM_NOTIFICATIONS_ENABLED: 'systemDmNotificationsEnabled',
+  SYSTEM_NOTIFICATIONS_PROMPTED: 'systemNotificationsPrompted',
   LONG_FORM_DRAFT_MAP: 'longFormDraftMap',
   DISMISSED_DESKTOP_APP_TIP: 'dismissedDesktopAppTip',
   DISMISSED_PSSTPSST_PROMOTION: 'dismissedPsstPsstPromotion',
@@ -148,7 +159,7 @@ export const POLL_RESPONSE_RELAY_URLS = [
   'wss://nos.lol/'
 ]
 
-export const SEARCHABLE_RELAY_URLS = ['wss://search.nos.today/', 'wss://search.nostrarchives.com/']
+export const SEARCHABLE_RELAY_URLS = ['wss://search.nos.today/']
 
 export const TRENDING_NOTES_RELAY_URLS = ['wss://trending.relays.land/']
 
@@ -169,19 +180,46 @@ export const ExtendedKind = {
   COMMENT: 1111,
   VOICE: 1222,
   VOICE_COMMENT: 1244,
+  GIT_PATCH: 1617,
+  GIT_PULL_REQUEST: 1618,
+  GIT_PULL_REQUEST_UPDATE: 1619,
+  GIT_ISSUE: 1621,
+  GIT_STATUS_OPEN: 1630,
+  GIT_STATUS_APPLIED: 1631,
+  GIT_STATUS_CLOSED: 1632,
+  GIT_STATUS_DRAFT: 1633,
   CLIENT_KEY_ANNOUNCEMENT: 4454,
   KEY_TRANSFER: 4455,
   PINNED_USERS: 10010,
   FAVORITE_RELAYS: 10012,
+  GIT_GRASP_LIST: 10317,
   ENCRYPTION_KEY_ANNOUNCEMENT: 10044,
   DM_RELAYS: 10050,
   BLOSSOM_SERVER_LIST: 10063,
+  NIP_CD_INSTALLED_COMMANDS: 10992,
   FOLLOW_PACK: 39089,
   RELAY_REVIEW: 31987,
+  NIP_CD_COMMAND: 31992,
+  GIT_REPOSITORY: 30617,
+  GIT_REPOSITORY_STATE: 30618,
   GROUP_METADATA: 39000,
   ADDRESSABLE_NORMAL_VIDEO: 34235,
   ADDRESSABLE_SHORT_VIDEO: 34236
 }
+
+export const NIP_34_KINDS = [
+  ExtendedKind.GIT_PATCH,
+  ExtendedKind.GIT_PULL_REQUEST,
+  ExtendedKind.GIT_PULL_REQUEST_UPDATE,
+  ExtendedKind.GIT_ISSUE,
+  ExtendedKind.GIT_STATUS_OPEN,
+  ExtendedKind.GIT_STATUS_APPLIED,
+  ExtendedKind.GIT_STATUS_CLOSED,
+  ExtendedKind.GIT_STATUS_DRAFT,
+  ExtendedKind.GIT_GRASP_LIST,
+  ExtendedKind.GIT_REPOSITORY,
+  ExtendedKind.GIT_REPOSITORY_STATE
+]
 
 export const ALLOWED_FILTER_KINDS = [
   kinds.ShortTextNote,
@@ -202,6 +240,7 @@ export const ALLOWED_FILTER_KINDS = [
 
 export const SUPPORTED_KINDS = [
   ...ALLOWED_FILTER_KINDS,
+  ...NIP_34_KINDS,
   ExtendedKind.GROUP_MESSAGE,
   ExtendedKind.RELAY_REVIEW,
   ExtendedKind.FAVORITE_RELAYS,
@@ -212,7 +251,8 @@ export const SUPPORTED_KINDS = [
   ExtendedKind.EXTERNAL_CONTENT_REACTION,
   kinds.CommunityDefinition,
   kinds.LiveEvent,
-  ExtendedKind.GROUP_METADATA
+  ExtendedKind.GROUP_METADATA,
+  ExtendedKind.NIP_CD_COMMAND
 ]
 
 export const DEFAULT_FEED_TABS: TFeedTabConfig[] = [

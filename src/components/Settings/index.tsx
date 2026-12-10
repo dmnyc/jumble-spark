@@ -1,19 +1,17 @@
 import AboutInfoDialog from '@/components/AboutInfoDialog'
 import Donation from '@/components/Donation'
 import DownloadDialog from '@/components/DownloadDialog'
-import {
-  SettingsGroup,
-  SettingsPageContainer,
-  SettingsRow
-} from '@/components/ui/settings'
+import { SettingsGroup, SettingsPageContainer, SettingsRow } from '@/components/ui/settings'
 import {
   toAccountSettings,
   toAppearanceSettings,
   toDataRecoverySettings,
   toEmojiPackSettings,
   toGeneralSettings,
+  toNotificationSettings,
   toPostSettings,
   toRelaySettings,
+  toSavedCommands,
   toSystemSettings,
   toTranslation,
   toWallet
@@ -24,6 +22,7 @@ import { useSecondaryPage } from '@/PageManager'
 import { useNostr } from '@/providers/NostrProvider'
 import storage from '@/services/local-storage.service'
 import {
+  Bell,
   Cog,
   ArchiveRestore,
   ImageUp,
@@ -35,6 +34,7 @@ import {
   Server,
   Settings2,
   Smile,
+  Terminal,
   Wallet
 } from 'lucide-react'
 import { useState } from 'react'
@@ -65,6 +65,12 @@ export default function Settings() {
           chevron
           onClick={() => push(toAppearanceSettings())}
         />
+        <SettingsRow
+          icon={<Bell />}
+          title={t('Notifications')}
+          chevron
+          onClick={() => push(toNotificationSettings())}
+        />
         {!!pubkey && (
           <SettingsRow
             icon={<Languages />}
@@ -88,6 +94,14 @@ export default function Settings() {
             title={t('Emoji Packs')}
             chevron
             onClick={() => push(toEmojiPackSettings())}
+          />
+        )}
+        {!!pubkey && (
+          <SettingsRow
+            icon={<Terminal />}
+            title={t('Saved commands')}
+            chevron
+            onClick={() => push(toSavedCommands())}
           />
         )}
       </SettingsGroup>
@@ -163,9 +177,7 @@ export default function Settings() {
         <Donation />
       </div>
 
-      {showDownloadEntry && (
-        <DownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} />
-      )}
+      {showDownloadEntry && <DownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} />}
     </SettingsPageContainer>
   )
 }

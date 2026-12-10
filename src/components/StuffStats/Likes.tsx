@@ -1,6 +1,6 @@
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area'
+import { useFilteredLikes } from '@/hooks/useFilteredLikes'
 import { useStuff } from '@/hooks/useStuff'
-import { useStuffStatsById } from '@/hooks/useStuffStatsById'
 import {
   createExternalContentReactionDraftEvent,
   createReactionDraftEvent
@@ -8,7 +8,6 @@ import {
 import { formatError } from '@/lib/error'
 import { getDefaultRelayUrls } from '@/lib/relay'
 import { cn } from '@/lib/utils'
-import { useMuteList } from '@/providers/MuteListProvider'
 import { useNostr } from '@/providers/NostrProvider'
 import client from '@/services/client.service'
 import stuffStatsService from '@/services/stuff-stats.service'
@@ -29,20 +28,16 @@ export default function Likes({
   contentClassName?: string
 }) {
   const { pubkey, checkLogin, publish } = useNostr()
-  const { mutePubkeySet } = useMuteList()
   const { event, externalContent, stuffKey } = useStuff(stuff)
-  const noteStats = useStuffStatsById(stuffKey)
+  const filteredLikes = useFilteredLikes(stuffKey)
   const [liking, setLiking] = useState<string | null>(null)
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null)
   const [isLongPressing, setIsLongPressing] = useState<string | null>(null)
   const [isCompleted, setIsCompleted] = useState<string | null>(null)
 
   const likes = useMemo(() => {
-    const _likes = noteStats?.likes?.filter((item) => !mutePubkeySet.has(item.pubkey))
-    if (!_likes) return []
-
     const stats = new Map<string, { key: string; emoji: TEmoji | string; pubkeys: Set<string> }>()
-    _likes.forEach((item) => {
+    filteredLikes.forEach((item) => {
       const key = typeof item.emoji === 'string' ? item.emoji : item.emoji.url
       if (!stats.has(key)) {
         stats.set(key, { key, pubkeys: new Set(), emoji: item.emoji })
@@ -50,7 +45,7 @@ export default function Likes({
       stats.get(key)?.pubkeys.add(item.pubkey)
     })
     return Array.from(stats.values()).sort((a, b) => b.pubkeys.size - a.pubkeys.size)
-  }, [noteStats, event, mutePubkeySet])
+  }, [filteredLikes])
 
   if (!likes.length) return null
 

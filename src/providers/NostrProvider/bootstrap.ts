@@ -14,6 +14,7 @@ export const ACCOUNT_BOOTSTRAP_KINDS = [
   kinds.Contacts,
   kinds.Mutelist,
   kinds.BookmarkList,
+  ExtendedKind.NIP_CD_INSTALLED_COMMANDS,
   ExtendedKind.FAVORITE_RELAYS,
   ExtendedKind.BLOSSOM_SERVER_LIST,
   kinds.UserEmojiList,
@@ -43,6 +44,7 @@ export type TStoredAccountEvents = {
   followList?: Event | null
   muteList?: Event | null
   bookmarkList?: Event | null
+  installedCommands?: Event | null
   favoriteRelays?: Event | null
   userEmojiList?: Event | null
   pinList?: Event | null
@@ -74,6 +76,7 @@ export type TBootstrapAccountOptions = {
   onFollowList: (event: Event) => void | Promise<void>
   onMuteList: (event: Event) => void | Promise<void>
   onBookmarkList: (event: Event) => void | Promise<void>
+  onInstalledCommands?: (event: Event) => void | Promise<void>
   onFavoriteRelays: (event: Event) => void | Promise<void>
   onBlossomServerList: (event: Event) => void | Promise<void>
   onUserEmojiList: (event: Event) => void | Promise<void>
@@ -123,6 +126,7 @@ export async function bootstrapAccount(options: TBootstrapAccountOptions): Promi
     onFollowList,
     onMuteList,
     onBookmarkList,
+    onInstalledCommands,
     onFavoriteRelays,
     onBlossomServerList,
     onUserEmojiList,
@@ -144,6 +148,7 @@ export async function bootstrapAccount(options: TBootstrapAccountOptions): Promi
   seedStored(kinds.Contacts, storedEvents.followList)
   seedStored(kinds.Mutelist, storedEvents.muteList)
   seedStored(kinds.BookmarkList, storedEvents.bookmarkList)
+  seedStored(ExtendedKind.NIP_CD_INSTALLED_COMMANDS, storedEvents.installedCommands)
   seedStored(ExtendedKind.FAVORITE_RELAYS, storedEvents.favoriteRelays)
   seedStored(kinds.UserEmojiList, storedEvents.userEmojiList)
   seedStored(kinds.Pinlist, storedEvents.pinList)
@@ -252,6 +257,9 @@ export async function bootstrapAccount(options: TBootstrapAccountOptions): Promi
         break
       case kinds.BookmarkList:
         safeInvoke(() => onBookmarkList(event))
+        break
+      case ExtendedKind.NIP_CD_INSTALLED_COMMANDS:
+        safeInvoke(() => onInstalledCommands?.(event))
         break
       case ExtendedKind.FAVORITE_RELAYS:
         safeInvoke(() => onFavoriteRelays(event))

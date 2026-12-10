@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/native-system'
 import Collapsible from '@/components/Collapsible'
 import FollowButton from '@/components/FollowButton'
 import Nip05 from '@/components/Nip05'
@@ -12,6 +13,7 @@ import { toDataRecoverySettings, toDmConversation, toMuteList, toProfileEditor }
 import { SecondaryPageLink, useSecondaryPage } from '@/PageManager'
 import { useMuteList } from '@/providers/MuteListProvider'
 import { useNostr } from '@/providers/NostrProvider'
+import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import client from '@/services/client.service'
 import { Bitcoin, Check, Copy, Link, MessageSquare, RotateCcw, Zap } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -27,6 +29,7 @@ import FollowedBy from './FollowedBy'
 import Followings from './Followings'
 import ProfileFeed from './ProfileFeed'
 import Relays from './Relays'
+import SlashCommands from './SlashCommands'
 import SpecialFollowButton from './SpecialFollowButton'
 
 export default function Profile({ id }: { id?: string }) {
@@ -34,6 +37,7 @@ export default function Profile({ id }: { id?: string }) {
   const { push } = useSecondaryPage()
   const { profile, isFetching } = useFetchProfile(id)
   const { pubkey: accountPubkey } = useNostr()
+  const { enableDm } = useUserPreferences()
   const { mutePubkeySet } = useMuteList()
   const [searchInput, setSearchInput] = useState('')
   const [debouncedInput, setDebouncedInput] = useState(searchInput)
@@ -95,7 +99,7 @@ export default function Profile({ id }: { id?: string }) {
           <AvatarWithLightbox userId={pubkey} />
         </div>
         <div className="px-4">
-          <div className="flex h-8 items-center justify-end gap-2">
+          <div className="ms-24 flex min-h-10 flex-wrap items-center justify-end gap-2">
             {isSelf ? (
               <Button
                 className="w-20 min-w-20 rounded-full"
@@ -107,25 +111,29 @@ export default function Profile({ id }: { id?: string }) {
             ) : (
               <>
                 {!!lightningAddress && <ProfileZapButton pubkey={pubkey} />}
-                <span
-                  title={
-                    !isDmSupportLoading && !canStartDm
-                      ? t('This user has not set up NIP-4e DMs')
-                      : undefined
-                  }
-                  className={!isDmSupportLoading && !canStartDm ? 'cursor-not-allowed' : undefined}
-                >
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="rounded-full"
-                    disabled={isDmSupportLoading || !canStartDm}
-                    onClick={() => push(toDmConversation(pubkey))}
-                    title={canStartDm ? t('Message') : undefined}
+                {enableDm && (
+                  <span
+                    title={
+                      !isDmSupportLoading && !canStartDm
+                        ? t('This user has not set up NIP-4e DMs')
+                        : undefined
+                    }
+                    className={
+                      !isDmSupportLoading && !canStartDm ? 'cursor-not-allowed' : undefined
+                    }
                   >
-                    <MessageSquare className="h-4 w-4" />
-                  </Button>
-                </span>
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      className="rounded-full"
+                      disabled={isDmSupportLoading || !canStartDm}
+                      onClick={() => push(toDmConversation(pubkey))}
+                      title={canStartDm ? t('Message') : undefined}
+                    >
+                      <MessageSquare className="h-4 w-4" />
+                    </Button>
+                  </span>
+                )}
                 <SpecialFollowButton pubkey={pubkey} />
                 <FollowButton pubkey={pubkey} />
               </>
@@ -182,10 +190,11 @@ export default function Profile({ id }: { id?: string }) {
                 </a>
               </div>
             )}
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
-              <div className="flex items-center gap-4">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm">
+              <div className="flex max-w-full flex-wrap items-center gap-x-4 gap-y-2">
                 <Followings pubkey={pubkey} />
                 <Relays pubkey={pubkey} />
+                <SlashCommands pubkey={pubkey} />
                 {isSelf && (
                   <SecondaryPageLink to={toMuteList()} className="flex w-fit gap-1 hover:underline">
                     {mutePubkeySet.size}
@@ -231,7 +240,7 @@ function LightningAddressCopy({ lightningAddress }: { lightningAddress: string }
   const [copied, setCopied] = useState(false)
 
   const copy = () => {
-    navigator.clipboard.writeText(lightningAddress)
+    copyText(lightningAddress)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -249,7 +258,7 @@ function SpCopy({ sp }: { sp: string }) {
   const truncated = sp.length > 24 ? sp.slice(0, 12) + '...' + sp.slice(-6) : sp
 
   const copy = () => {
-    navigator.clipboard.writeText(sp)
+    copyText(sp)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

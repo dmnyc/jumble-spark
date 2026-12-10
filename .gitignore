@@ -47,3 +47,12 @@ BREEZ_NIP57_FEATURE_REQUEST.md
 screenshots/
 
 .claude/
+
+# CI smoke test output
+test-results/
+
+# Android build output and local signing configuration
+dist-android
+android/key.properties
+*.jks
+*.keystore

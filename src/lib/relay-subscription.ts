@@ -1,12 +1,15 @@
 import type { Filter, Event as NEvent } from 'nostr-tools'
 import type { IRelay, IRelayPool, TSubCloser } from '@/types/relay-pool'
+import { isAuthRequiredReason, isTransportFailure, type RelayObserver } from './relay-observation'
 
 export const RELAY_SUBSCRIPTION_EOSE_TIMEOUT = 10_000
 export const RELAY_QUERY_EOSE_GRACE_TIMEOUT = 1_200
 
 type RelaySubscriptionHandlers = {
+  observe?: RelayObserver
   onevent?: (event: NEvent) => void
   oneose?: (eosed: boolean) => void
+  onReadComplete?: (url: string) => void
   onclose?: (url: string, reason: string) => void
   onAllClose?: (reasons: string[]) => void
   startLogin?: () => void
@@ -17,6 +20,11 @@ type RelaySubscriptionHandlers = {
 }
 
 type RelayState = {
+  startedAt?: number
+  firstEvent: boolean
+  readTimedOut: boolean
+  readCompleted: boolean
+  authPending: boolean
   eosed: boolean
   closed: boolean
   hasAuthed: boolean
@@ -46,7 +54,7 @@ export function subscribeRelays(
         })()
       : uniqueRelays
   const startedCount = relays.length
-  const subPromises: Promise<TSubCloser>[] = []
+  const subscriptions: TSubCloser[] = []
   const states = new Map<string, RelayState>()
   const closeReasons: string[] = []
   let eosedCount = 0
@@ -110,7 +118,27 @@ export function subscribeRelays(
     }
   }
 
-  const startSub = async (url: string, state: RelayState): Promise<TSubCloser> => {
+  const recordTimeout = (url: string, state: RelayState) => {
+    if (
+      closedByCaller ||
+      state.closed ||
+      state.readCompleted ||
+      state.readTimedOut ||
+      state.authPending ||
+      state.startedAt === undefined
+    )
+      return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    state.readTimedOut = true
+    handlers.observe?.({
+      type: 'read-timeout',
+      url,
+      at: state.startedAt,
+      phase: state.firstEvent ? 'completion' : 'first-event'
+    })
+  }
+
+  const startSub = async (url: string, state: RelayState): Promise<void> => {
     let relay: IRelay
     try {
       relay = await pool.ensureRelay(url)
@@ -119,39 +147,79 @@ export function subscribeRelays(
       const reason = error instanceof Error ? error.message : String(error)
       settleEose(state)
       settleClose(url, state, reason)
-      return { close: () => {} }
+      return
     }
 
-    if (closedByCaller) return { close: () => {} }
+    if (closedByCaller) return
 
     try {
-      return relay.subscribe(filters, {
+      const sub = relay.subscribe(filters, {
+        onrequest: (at) => {
+          state.startedAt ??= at
+        },
+        ontimeout: () => recordTimeout(url, state),
+        ondata: (receivedAt = Date.now()) => {
+          if (
+            !closedByCaller &&
+            !state.closed &&
+            !state.firstEvent &&
+            !state.readCompleted &&
+            !state.readTimedOut &&
+            state.startedAt !== undefined
+          ) {
+            state.firstEvent = true
+            handlers.observe?.({
+              type: 'read-time',
+              url,
+              at: state.startedAt,
+              duration: receivedAt - state.startedAt
+            })
+          }
+        },
         receivedEvent: handlers.receivedEvent,
         alreadyHaveEvent: handlers.alreadyHaveEvent,
         onevent: handlers.onevent,
-        oneose: () => settleEose(state, relay.connected !== false),
+        oneose: (complete) => {
+          if (complete && !closedByCaller && !state.eosed) handlers.onReadComplete?.(url)
+          state.readCompleted = true
+          settleEose(state, complete !== false && relay.connected !== false)
+        },
         onclose: (reason: string) => {
-          if (closedByCaller) return
+          if (closedByCaller || state.closed || state.authPending) return
 
-          if (reason.startsWith('auth-required') && !state.hasAuthed) {
+          if (isAuthRequiredReason(reason) && !state.hasAuthed) {
             const authenticate = handlers.getAuthenticator?.()
             if (authenticate) {
+              state.authPending = true
               void authenticate(relay)
                 .then(() => {
+                  state.authPending = false
                   state.hasAuthed = true
-                  if (!closedByCaller) subPromises.push(startSub(url, state))
+                  if (!closedByCaller) void startSub(url, state)
                 })
                 .catch(() => {
+                  state.authPending = false
                   settleEose(state)
                   settleClose(url, state, reason)
                 })
               return
             }
 
+            state.authPending = true
             if (handlers.startLogin) {
               handlers.startLogin()
               return
             }
+          }
+
+          if (!isAuthRequiredReason(reason) || state.hasAuthed) {
+            if (!isTransportFailure(reason))
+              handlers.observe?.({
+                type: 'read-rejection',
+                url,
+                at: state.startedAt ?? Date.now(),
+                reason
+              })
           }
 
           // A relay that terminates its REQ cannot emit EOSE afterward. Count
@@ -162,19 +230,33 @@ export function subscribeRelays(
         },
         eoseTimeout: RELAY_SUBSCRIPTION_EOSE_TIMEOUT
       })
+      if (closedByCaller) sub.close()
+      else subscriptions.push(sub)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       settleEose(state)
       settleClose(url, state, reason)
-      return { close: () => {} }
     }
   }
 
   for (const url of relays) {
-    const state: RelayState = { eosed: false, closed: false, hasAuthed: false }
-    state.eoseTimer = setTimeout(() => settleEose(state), RELAY_SUBSCRIPTION_EOSE_TIMEOUT)
+    const state: RelayState = {
+      eosed: false,
+      closed: false,
+      hasAuthed: false,
+      firstEvent: false,
+      readTimedOut: false,
+      readCompleted: false,
+      authPending: false
+    }
+    const scheduledAt = Date.now()
+    state.eoseTimer = setTimeout(() => {
+      if (Date.now() - scheduledAt < RELAY_SUBSCRIPTION_EOSE_TIMEOUT * 1.5)
+        recordTimeout(url, state)
+      settleEose(state)
+    }, RELAY_SUBSCRIPTION_EOSE_TIMEOUT)
     states.set(url, state)
-    subPromises.push(startSub(url, state))
+    void startSub(url, state)
   }
 
   // Empty relay lists are valid after filtering. Settle asynchronously so a
@@ -194,9 +276,10 @@ export function subscribeRelays(
         if (state.eoseTimer) clearTimeout(state.eoseTimer)
         state.eoseTimer = undefined
       }
-      for (const subPromise of subPromises) {
-        void subPromise.then((sub) => sub.close(reason)).catch((error) => console.error(error))
-      }
+      // Close attached handles synchronously. Deferring this past a replacement
+      // subscribe can release the last REQ's managed relay after the replacement
+      // has already obtained it, leaving that subscription on an orphan handle.
+      for (const sub of subscriptions) sub.close(reason)
     }
   }
 }

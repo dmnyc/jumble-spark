@@ -5,10 +5,13 @@ export type TSignAuthEvent = (authEvt: EventTemplate) => Promise<VerifiedEvent>
 export type TSubCloser = { close: (reason?: string) => void }
 
 export type TSubHandlers = {
+  ondata?: (receivedAt?: number) => void
+  onrequest?: (startedAt: number) => void
+  ontimeout?: () => void
   receivedEvent?: (relay: IRelay, id: string) => void
   alreadyHaveEvent?: (id: string) => boolean
   onevent?: (evt: Event) => void
-  oneose?: () => void
+  oneose?: (complete?: boolean) => void
   onclose?: (reason: string) => void
   eoseTimeout?: number
 }
@@ -17,7 +20,7 @@ export interface IRelay {
   readonly url: string
   readonly connected?: boolean
   publishTimeout: number
-  publish(event: Event): Promise<unknown>
+  publish(event: Event, onstart?: (startedAt: number) => void): Promise<unknown>
   auth(signAuthEvent: TSignAuthEvent): Promise<unknown>
   subscribe(filters: Filter[], handlers: TSubHandlers): TSubCloser
 }

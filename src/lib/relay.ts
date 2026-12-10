@@ -1,10 +1,9 @@
 import storage from '@/services/local-storage.service'
 import { TRelayInfo } from '@/types'
-import { normalizeUrl } from './url'
+import { isWebsocketUrl, normalizeUrl } from './url'
 
-const MAX_INTERACTION_AUTHOR_READ_RELAYS = 5
-const MAX_INTERACTION_SEEN_ON_RELAYS = 3
-const MAX_INTERACTION_RELAYS = 8
+const MAX_INTERACTION_BASE_RELAYS = 5
+const MAX_ADDITIONAL_SEEN_RELAYS = 3
 
 const RELAY_DISCONNECT_REASONS = new Set([
   'closed by caller',
@@ -35,48 +34,45 @@ export function mergeRelayUrls(
     typeof limitOrRelayGroup === 'number'
       ? remainingRelayGroups
       : [limitOrRelayGroup, ...remainingRelayGroups]
-  const merged = Array.from(
-    new Set(
-      relayGroups
-        .flat()
-        .filter(Boolean)
-        .map((url) => normalizeUrl(url))
-        .filter(Boolean)
-    )
-  )
+  const merged = Array.from(new Set(relayGroups.flat()))
   return limit === undefined ? merged : merged.slice(0, limit)
 }
 
 export function getInteractionRelayUrls({
-  authorReadRelays = [],
-  seenOnRelays = [],
-  defaultRelays = getDefaultRelayUrls(),
-  extraRelays = [],
-  isProtected = false
+  authorReadRelays,
+  seenOnRelays,
+  isProtected,
+  rootRelayUrls = []
 }: {
-  authorReadRelays?: string[]
-  seenOnRelays?: string[]
-  defaultRelays?: string[]
-  extraRelays?: string[]
-  isProtected?: boolean
-} = {}) {
-  const cappedAuthorReadRelays = mergeRelayUrls(
-    MAX_INTERACTION_AUTHOR_READ_RELAYS,
-    authorReadRelays
-  )
-
+  authorReadRelays: string[]
+  seenOnRelays: string[]
+  isProtected: boolean
+  rootRelayUrls?: string[]
+}) {
+  const defaults = getDefaultRelayUrls()
   if (isProtected) {
-    return mergeRelayUrls(seenOnRelays, cappedAuthorReadRelays, defaultRelays, extraRelays)
+    // Keep the existing base relay selection and include every seen-on relay.
+    const baseRelays = mergeRelayUrls(MAX_INTERACTION_BASE_RELAYS, authorReadRelays, defaults)
+    return normalizeInteractionRelayUrls([...baseRelays, ...seenOnRelays, ...rootRelayUrls])
   }
 
-  const cappedSeenOnRelays = mergeRelayUrls(MAX_INTERACTION_SEEN_ON_RELAYS, seenOnRelays)
-  const relays = mergeRelayUrls(
-    MAX_INTERACTION_RELAYS,
-    cappedAuthorReadRelays,
-    cappedSeenOnRelays,
-    defaultRelays
+  // Preserve the ordinary read targets. Expand only for relays that saw the event.
+  const baseRelays = normalizeInteractionRelayUrls([...authorReadRelays, ...defaults]).slice(
+    0,
+    MAX_INTERACTION_BASE_RELAYS
   )
-  return mergeRelayUrls(relays, extraRelays)
+  const additionalSeenRelays = normalizeInteractionRelayUrls(seenOnRelays)
+    .filter((url) => !baseRelays.includes(url))
+    .slice(0, MAX_ADDITIONAL_SEEN_RELAYS)
+  return mergeRelayUrls(
+    baseRelays,
+    additionalSeenRelays,
+    normalizeInteractionRelayUrls(rootRelayUrls)
+  )
+}
+
+function normalizeInteractionRelayUrls(urls: string[]) {
+  return mergeRelayUrls(urls.filter(Boolean).map(normalizeUrl).filter(isWebsocketUrl))
 }
 
 export function checkAlgoRelay(relayInfo: TRelayInfo | undefined) {
@@ -88,7 +84,7 @@ export function checkSearchRelay(relayInfo: TRelayInfo | undefined) {
 }
 
 export function checkNip43Support(relayInfo: TRelayInfo | undefined) {
-  return relayInfo?.supported_nips?.includes(43) && !!relayInfo.pubkey
+  return relayInfo?.supported_nips?.includes(43) && !!(relayInfo.self || relayInfo.pubkey)
 }
 
 export function isRelayDisconnectReason(reason: string) {

@@ -10,7 +10,6 @@ import { useTranslation } from 'react-i18next'
 import Download from 'yet-another-react-lightbox/plugins/download'
 import Zoom from 'yet-another-react-lightbox/plugins/zoom'
 import Image from '../Image'
-import { isSmallImage, smallImageDisplayClasses } from '../Image/minDisplay'
 import Lightbox from '../Lightbox'
 
 export default function ImageWithLightbox({
@@ -37,13 +36,9 @@ export default function ImageWithLightbox({
   const [display, setDisplay] = useState(ignoreAutoLoadPolicy ? true : autoLoadMedia)
   const [index, setIndex] = useState(-1)
   const [lightboxUrl, setLightboxUrl] = useState(image.url)
-  const [naturalWidth, setNaturalWidth] = useState<number | null>(null)
   const saveLightboxImage = useImageSave(lightboxUrl, index >= 0)
 
   useEffect(() => setLightboxUrl(image.url), [image.url])
-
-  // prefer the imeta dimensions; fall back to the loaded image's natural width
-  const small = upscaleSmall && isSmallImage(image.dim?.width ?? naturalWidth)
 
   useEffect(() => {
     if (index >= 0) {
@@ -79,26 +74,25 @@ export default function ImageWithLightbox({
     <div>
       <Image
         key={0}
-        className={small ? smallImageDisplayClasses.img : className}
+        className={className}
         classNames={{
-          wrapper: cn('border cursor-zoom-in', classNames.wrapper, small && smallImageDisplayClasses.wrapper),
+          wrapper: cn('border cursor-zoom-in', classNames.wrapper),
           errorPlaceholder: 'aspect-square h-[30vh]',
           skeleton: classNames.skeleton
         }}
         image={image}
+        upscaleSmall={upscaleSmall}
         onClick={(e) => handlePhotoClick(e)}
-        onImageLoad={(url, img) => {
-          setLightboxUrl(url)
-          setNaturalWidth(img.naturalWidth)
-        }}
+        onImageLoad={(url) => setLightboxUrl(url)}
         errorPlaceholder={errorPlaceholder}
       />
       {index >= 0 &&
         createPortal(
           <div onClick={(e) => e.stopPropagation()}>
             <Lightbox
+              upscaleSmall={upscaleSmall}
               index={index}
-              slides={[{ src: lightboxUrl }]}
+              slides={[{ src: lightboxUrl, width: image.dim?.width, height: image.dim?.height }]}
               plugins={[Download, Zoom]}
               labels={{ Download: t('Save') }}
               download={{

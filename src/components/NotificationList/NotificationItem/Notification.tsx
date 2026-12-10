@@ -1,16 +1,16 @@
-import ClickableCard from '@/components/ClickableCard'
+import NavigableCard from '@/components/NavigableCard'
 import ContentPreview from '@/components/ContentPreview'
 import { FormattedTimestamp } from '@/components/FormattedTimestamp'
 import ProfileOptions from '@/components/ProfileOptions'
 import StuffStats from '@/components/StuffStats'
 import TrustScoreBadge from '@/components/TrustScoreBadge'
 import { Skeleton } from '@/components/ui/skeleton'
-import UserAvatar, { UserAvatarSkeleton } from '@/components/UserAvatar'
+import UserAvatar, { SimpleUserAvatar, UserAvatarSkeleton } from '@/components/UserAvatar'
 import Username from '@/components/Username'
 import { NOTIFICATION_LIST_STYLE } from '@/constants'
+import { getEventAuthorPubkey } from '@/lib/event'
 import { toNote, toProfile } from '@/lib/link'
 import { cn } from '@/lib/utils'
-import { useSecondaryPage } from '@/PageManager'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
 import { useNostr } from '@/providers/NostrProvider'
 import { useNotification } from '@/providers/NotificationProvider'
@@ -25,8 +25,10 @@ export default function Notification({
   sender,
   sentAt,
   description,
+  otherNoteDescription,
   middle = null,
   targetEvent,
+  targetIsContext = false,
   targetPath,
   isNew = false,
   showStats = false,
@@ -37,15 +39,16 @@ export default function Notification({
   sender: string
   sentAt: number
   description: string
+  otherNoteDescription?: string
   middle?: React.ReactNode
   targetEvent?: NostrEvent
+  targetIsContext?: boolean
   targetPath?: string
   isNew?: boolean
   showStats?: boolean
   onVisibilityChange?: (isVisible: boolean) => void
 }) {
   const { t } = useTranslation()
-  const { push } = useSecondaryPage()
   const { pubkey } = useNostr()
   const { isNotificationRead, markNotificationAsRead } = useNotification()
   const { autoLoadProfilePicture } = useContentPolicy()
@@ -67,22 +70,16 @@ export default function Notification({
     return () => onVisibilityChangeRef.current?.(false)
   }, [notificationId])
 
-  const handleClick = () => {
-    markNotificationAsRead(notificationId)
-    if (targetPath) {
-      push(targetPath)
-    } else if (targetEvent) {
-      push(toNote(targetEvent.id))
-    } else if (pubkey) {
-      push(toProfile(pubkey))
-    }
-  }
+  const to =
+    targetPath || (targetEvent ? toNote(targetEvent.id) : pubkey ? toProfile(pubkey) : undefined)
+  const markAsRead = () => markNotificationAsRead(notificationId)
 
   if (notificationListStyle === NOTIFICATION_LIST_STYLE.COMPACT) {
     return (
-      <ClickableCard
+      <NavigableCard
         className="flex cursor-pointer items-center justify-between px-4 py-2"
-        onClick={handleClick}
+        to={to}
+        onNavigate={markAsRead}
       >
         <div className="flex w-0 flex-1 items-center gap-2">
           {autoLoadProfilePicture && (
@@ -118,14 +115,26 @@ export default function Notification({
         <div className="shrink-0 text-muted-foreground">
           <FormattedTimestamp timestamp={sentAt} short />
         </div>
-      </ClickableCard>
+      </NavigableCard>
     )
   }
 
+  const previewIsOwnNote =
+    targetIsContext && targetEvent && pubkey === getEventAuthorPubkey(targetEvent)
+  const displayDescription =
+    targetEvent && !previewIsOwnNote ? (otherNoteDescription ?? description) : description
+  const ownNoteAvatar =
+    previewIsOwnNote && autoLoadProfilePicture && pubkey ? (
+      <div className="shrink-0" role="img" aria-label={t('Your note')} title={t('Your note')}>
+        <SimpleUserAvatar userId={pubkey} size="tiny" />
+      </div>
+    ) : null
+
   return (
-    <ClickableCard
+    <NavigableCard
       className="clickable flex cursor-pointer items-start gap-2 border-b px-4 py-2"
-      onClick={handleClick}
+      to={to}
+      onNavigate={markAsRead}
     >
       <div className="mt-1.5 flex items-center gap-2">
         {icon}
@@ -133,14 +142,16 @@ export default function Notification({
       </div>
       <div className="w-0 flex-1">
         <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             <Username
               userId={sender}
-              className="max-w-fit flex-1 truncate font-semibold"
+              className="min-w-0 max-w-fit flex-1 truncate font-semibold"
               skeletonClassName="h-4"
             />
             <TrustScoreBadge pubkey={sender} />
-            <div className="shrink-0 text-sm text-muted-foreground">{description}</div>
+            {displayDescription && (
+              <div className="text-muted-foreground min-w-0 shrink text-sm">{displayDescription}</div>
+            )}
           </div>
           <div className="flex shrink-0 items-center">
             {unread && (
@@ -161,15 +172,24 @@ export default function Notification({
         </div>
         {middle}
         {targetEvent && (
-          <ContentPreview
-            className={cn('line-clamp-2', !unread && 'text-muted-foreground')}
-            event={targetEvent}
-          />
+          <div className={cn(targetIsContext && 'flex min-h-6 items-center gap-2 border-s-2 ps-2')}>
+            {ownNoteAvatar ??
+              (previewIsOwnNote && (
+                <span className="text-muted-foreground max-w-[40%] truncate">{t('Your note')}</span>
+              ))}
+            <ContentPreview
+              className={cn(
+                targetIsContext ? 'min-w-0 flex-1 truncate' : 'line-clamp-2',
+                !unread && 'text-muted-foreground'
+              )}
+              event={targetEvent}
+            />
+          </div>
         )}
         <FormattedTimestamp timestamp={sentAt} className="shrink-0 text-sm text-muted-foreground" />
         {showStats && targetEvent && <StuffStats stuff={targetEvent} className="mt-1" />}
       </div>
-    </ClickableCard>
+    </NavigableCard>
   )
 }
 

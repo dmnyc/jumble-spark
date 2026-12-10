@@ -18,6 +18,7 @@ import { taskListMarkdownComponents } from '../NoteContent/LongFormArticle/task-
 import { Components as BaseComponents } from '../NoteContent/LongFormArticle/types'
 import XEmbeddedPost from '../XEmbeddedPost'
 import YoutubeEmbeddedPlayer from '../YoutubeEmbeddedPlayer'
+import MarkdownTable from './MarkdownTable'
 import { remarkInlineContent } from './remarkInlineContent'
 
 type InlineComponent = React.ComponentType<{ value: string }>
@@ -89,10 +90,10 @@ export default function MarkdownContent({ content, event }: { content: string; e
           if (isImage(href) && isBareImageLink(href, children)) {
             return (
               <ImageWithLightbox
+                upscaleSmall
                 image={{ url: href, pubkey: event?.pubkey }}
                 className="max-h-[80vh] object-contain sm:max-h-[50vh]"
                 classNames={{ wrapper: 'w-fit max-w-full mt-2' }}
-                upscaleSmall
               />
             )
           }
@@ -107,10 +108,10 @@ export default function MarkdownContent({ content, event }: { content: string; e
         p: ({ children }) => <p>{children}</p>,
         img: ({ src }) => (
           <ImageWithLightbox
+            upscaleSmall
             image={{ url: src || '', pubkey: event?.pubkey }}
             className="max-h-[80vh] object-contain sm:max-h-[50vh]"
             classNames={{ wrapper: 'w-fit max-w-full mt-2' }}
-            upscaleSmall
           />
         ),
         pre: ({ children }) => (
@@ -133,19 +134,7 @@ export default function MarkdownContent({ content, event }: { content: string; e
             {children}
           </ol>
         ),
-        table: ({ children }) => (
-          <div className="overflow-x-auto">
-            <table className="border-collapse text-sm">{children}</table>
-          </div>
-        ),
-        th: ({ children }) => (
-          <th className="border-border bg-muted border px-3 py-1.5 text-start font-semibold whitespace-nowrap">
-            {children}
-          </th>
-        ),
-        td: ({ children }) => (
-          <td className="border-border border px-3 py-1.5 whitespace-nowrap">{children}</td>
-        ),
+        table: MarkdownTable,
         hr: () => <hr className="border-border" />
       }) as Components,
     [event?.pubkey, emojiInfos]

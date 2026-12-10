@@ -27,7 +27,13 @@ import WalletButton from './WalletButton'
 export default function PrimaryPageSidebar() {
   const { isSmallScreen } = useScreenSize()
   const { themeSetting } = useTheme()
-  const { sidebarCollapse, updateSidebarCollapse, enableSingleColumnLayout, showWalletInSidebar } = useUserPreferences()
+  const {
+    sidebarCollapse,
+    updateSidebarCollapse,
+    enableSingleColumnLayout,
+    showWalletInSidebar,
+    enableDm
+  } = useUserPreferences()
   const { pubkey } = useNostr()
   const { navigate } = usePrimaryPage()
 
@@ -36,11 +42,11 @@ export default function PrimaryPageSidebar() {
   return (
     <div
       className={cn(
-        'relative flex h-full shrink-0 flex-col justify-between pt-3 pb-2',
+        'relative flex h-full min-h-0 shrink-0 flex-col justify-between gap-4 overflow-x-hidden overflow-y-auto overscroll-contain pt-3 pb-2',
         sidebarCollapse ? 'w-16 px-2' : 'w-52 px-4'
       )}
     >
-      <div className="flex flex-col gap-2">
+      <div className="flex shrink-0 flex-col gap-2">
         {sidebarCollapse ? (
           <button
             className="mb-4 flex h-12 w-full cursor-pointer items-center justify-center transition-opacity hover:opacity-80"
@@ -61,14 +67,14 @@ export default function PrimaryPageSidebar() {
         <HomeButton collapse={sidebarCollapse} />
         {IS_COMMUNITY_MODE && <FollowingButton collapse={sidebarCollapse} />}
         <NotificationsButton collapse={sidebarCollapse} />
-        <MessagesButton collapse={sidebarCollapse} />
+        {enableDm && <MessagesButton collapse={sidebarCollapse} />}
         <SearchButton collapse={sidebarCollapse} />
         <ProfileButton collapse={sidebarCollapse} />
         {pubkey && <BookmarkButton collapse={sidebarCollapse} />}
         <SettingsButton collapse={sidebarCollapse} />
         <PostButton collapse={sidebarCollapse} />
       </div>
-      <div className="flex flex-col gap-4">
+      <div className="flex shrink-0 flex-col gap-4">
         <SidebarSignerApprovalIndicator collapsed={sidebarCollapse} />
         <UpdateButton collapse={sidebarCollapse} />
         <DesktopAppTip collapse={sidebarCollapse} />
@@ -78,10 +84,8 @@ export default function PrimaryPageSidebar() {
       </div>
       <button
         className={cn(
-          'text-muted-foreground hover:bg-background hover:text-foreground absolute flex h-6 w-5 flex-col items-center justify-center rounded-s-md p-0 transition-colors hover:shadow-md [&_svg]:size-4',
-          themeSetting === 'pure-black' || enableSingleColumnLayout
-            ? 'end-0 top-3'
-            : '-end-0.5 top-5'
+          'text-muted-foreground hover:bg-background hover:text-foreground absolute end-0 flex h-6 w-5 flex-col items-center justify-center rounded-s-md p-0 transition-colors hover:shadow-md [&_svg]:size-4',
+          themeSetting === 'pure-black' || enableSingleColumnLayout ? 'top-3' : 'top-5'
         )}
         onClick={(e) => {
           e.stopPropagation()

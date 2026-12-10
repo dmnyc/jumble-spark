@@ -1,7 +1,7 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { randomBytes } from '@noble/ciphers/utils.js'
-import { sha256 } from '@noble/hashes/sha256'
-import { bytesToHex, hexToBytes } from '@noble/hashes/utils'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 import sparkBackup from './spark-backup.service'
 
 /**
@@ -36,7 +36,7 @@ class SparkStorageService {
    */
   private deriveKey(pubkey: string): Uint8Array {
     // Use SHA-256 of pubkey as encryption key (32 bytes)
-    return sha256(pubkey)
+    return sha256(utf8ToBytes(pubkey))
   }
 
   /**
@@ -90,7 +90,7 @@ class SparkStorageService {
       }
     } catch (error) {
       console.error('[SparkStorage] Failed to save mnemonic:', error)
-      throw new Error('Failed to encrypt and save mnemonic')
+      throw new Error('Failed to encrypt and save mnemonic', { cause: error })
     }
   }
 
@@ -171,7 +171,7 @@ class SparkStorageService {
       console.log('[SparkStorage] Relay backup enabled for pubkey:', pubkey.slice(0, 8))
     } catch (error) {
       console.error('[SparkStorage] Failed to enable relay backup:', error)
-      throw new Error('Failed to enable relay backup')
+      throw new Error('Failed to enable relay backup', { cause: error })
     }
   }
 

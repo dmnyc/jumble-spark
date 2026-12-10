@@ -2,6 +2,8 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { isSameAccount } from '@/lib/account'
 import { formatError } from '@/lib/error'
+import { getEventAuthorPubkey } from '@/lib/event'
+import { getNipCdExecutor, getNipCdPostKind } from '@/lib/nip-cd'
 import {
   getPostAccountPreviewPubkey,
   isEphemeralPostAccount,
@@ -16,7 +18,7 @@ import {
   rehydrateDraftRuntime
 } from '@/lib/post-draft'
 import {
-  createCommentDraftEvent,
+  createReplyDraftEvent,
   createHighlightDraftEvent,
   createPollDraftEvent,
   createShortTextNoteDraftEvent
@@ -30,8 +32,8 @@ import postDraftService from '@/services/post-draft.service'
 import { TAccount, TPollCreateData, TPostTargetItem } from '@/types'
 import { TPostDraftUnsigned } from '@/types/post-draft'
 import { Content } from '@tiptap/react'
-import { CircleHelp, ImageUp, ListTodo, Lock, Settings, Smile, X } from 'lucide-react'
-import { Event, kinds } from 'nostr-tools'
+import { CircleHelp, FilePenLine, ImageUp, ListTodo, Lock, Settings, Smile, X } from 'lucide-react'
+import { Event } from 'nostr-tools'
 import {
   forwardRef,
   useCallback,
@@ -50,6 +52,7 @@ import PollEditor from './PollEditor'
 import PostOptions from './PostOptions'
 import PostRelaySelector from './PostRelaySelector'
 import PostTextarea, { TPostTextareaHandle } from './PostTextarea'
+import type { TNipCdEditorContext } from './PostTextarea/NipCd/suggestion'
 import Uploader from './Uploader'
 
 export type TPostContentHandle = {
@@ -64,6 +67,7 @@ type Props = {
   close: () => void
   requestClose?: () => void
   onOpenDrafts?: () => void
+  onOpenArticle?: () => void
   onParentClick?: (parentEvent: Event) => void
   openFrom?: string[]
   highlightedText?: string
@@ -77,6 +81,7 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
     close,
     requestClose,
     onOpenDrafts,
+    onOpenArticle,
     onParentClick,
     openFrom,
     highlightedText,
@@ -140,12 +145,24 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
     initialDraft?.addClientTag ?? storage.getAddClientTag()
   )
   const [mentions, setMentions] = useState<string[]>(initialDraft?.mentions ?? [])
+  const [mentionsResolvedFor, setMentionsResolvedFor] = useState<string | null>(null)
   const [isNsfw, setIsNsfw] = useState(initialDraft?.isNsfw ?? false)
   const [isPoll, setIsPoll] = useState(initialDraft?.isPoll ?? false)
   const [isProtectedEvent, setIsProtectedEvent] = useState(initialDraft?.isProtectedEvent ?? false)
   const [additionalRelayUrls, setAdditionalRelayUrls] = useState<string[]>(
     initialDraft?.additionalRelayUrls ?? []
   )
+  const postingPubkey = getPostAccountPreviewPubkey(postAsAccount ?? account)
+  const nipCdKind = getNipCdPostKind(initialParentStuff, storage.getUseNip22Replies())
+  const replyExecutor = parentEvent ? getEventAuthorPubkey(parentEvent) : undefined
+  const nipCdContext = useMemo<TNipCdEditorContext | undefined>(
+    () =>
+      isPoll || highlightedText || isProtectedEvent
+        ? undefined
+        : { kind: nipCdKind, author: postingPubkey, replyExecutor },
+    [highlightedText, isPoll, isProtectedEvent, nipCdKind, postingPubkey, replyExecutor]
+  )
+
   const [relayTargetItems, setRelayTargetItems] = useState<TPostTargetItem[]>(
     initialDraft?.postTargetItems ?? []
   )
@@ -171,21 +188,27 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
     setIsProtectedEvent(checked)
   }, [])
 
-  const hasContent = !!text.trim() || (isPoll && pollCreateData.options.some((o) => o.trim()))
+  const hasText = !!text.trim() || !!highlightedText
+  const hasContent = hasText || (isPoll && pollCreateData.options.some((o) => o.trim()))
 
+  // Qualified commands rely on Jumble's normal mention routing. Do not send
+  // before those tags have been resolved for this specific editor content.
+  const waitingForCommandMention =
+    !!nipCdContext && !!getNipCdExecutor(text) && mentionsResolvedFor !== text
   const canPost = useMemo(() => {
     return (
       !!pubkey &&
-      (!!text || !!highlightedText) &&
+      hasText &&
       !uploadProgresses.length &&
+      !waitingForCommandMention &&
       (!isPoll || pollCreateData.options.filter((option) => !!option.trim()).length >= 2) &&
       (!isProtectedEvent || additionalRelayUrls.length > 0)
     )
   }, [
     pubkey,
-    text,
-    highlightedText,
+    hasText,
     uploadProgresses,
+    waitingForCommandMention,
     isPoll,
     pollCreateData,
     isProtectedEvent,
@@ -243,58 +266,63 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
     openFrom
   ])
 
-  const saveDraft = useCallback(async (): Promise<TPostDraftUnsigned | undefined> => {
-    if (!pubkey) return undefined
-    if (!hasContent) {
-      // Editing an existing draft and clearing all its content means discard it,
-      // otherwise the now-emptied draft would keep its stale previous content.
-      if (hasPersistedRef.current) {
-        await postDraftService.delete(draftIdRef.current)
-        hasPersistedRef.current = false
+  const saveDraft = useCallback(
+    async (includePreview = true): Promise<TPostDraftUnsigned | undefined> => {
+      if (!pubkey) return undefined
+      if (!hasContent) {
+        // Editing an existing draft and clearing all its content means discard it,
+        // otherwise the now-emptied draft would keep its stale previous content.
+        if (hasPersistedRef.current) {
+          await postDraftService.delete(draftIdRef.current)
+          hasPersistedRef.current = false
+        }
+        return undefined
       }
-      return undefined
-    }
-    const record = buildUnsignedDraft()
-    if (!record) return undefined
-    try {
-      const draftEvent = await createDraftEvent({
-        parentStuff: initialParentStuff,
-        highlightedText,
-        text,
-        mentions,
-        isPoll,
-        pollCreateData,
-        pubkey,
-        addClientTag,
-        isProtectedEvent,
-        isNsfw
-      })
-      record.previewEvent = {
-        ...draftEvent,
-        id: record.id,
-        pubkey,
-        sig: ''
-      } as Event
-    } catch {
-      // best-effort preview; fall back to plain text rendering in the list
-    }
-    const saved = await postDraftService.saveDraft(record)
-    hasPersistedRef.current = true
-    return saved
-  }, [
-    pubkey,
-    hasContent,
-    buildUnsignedDraft,
-    initialParentStuff,
-    highlightedText,
-    text,
-    mentions,
-    isPoll,
-    pollCreateData,
-    addClientTag,
-    isProtectedEvent,
-    isNsfw
-  ])
+      const record = buildUnsignedDraft()
+      if (!record) return undefined
+      if (includePreview) {
+        try {
+          const draftEvent = await createDraftEvent({
+            parentStuff: initialParentStuff,
+            highlightedText,
+            text,
+            mentions,
+            isPoll,
+            pollCreateData,
+            pubkey,
+            addClientTag,
+            isProtectedEvent,
+            isNsfw
+          })
+          record.previewEvent = {
+            ...draftEvent,
+            id: record.id,
+            pubkey,
+            sig: ''
+          } as Event
+        } catch {
+          // best-effort preview; fall back to plain text rendering in the list
+        }
+      }
+      const saved = await postDraftService.saveDraft(record)
+      hasPersistedRef.current = true
+      return saved
+    },
+    [
+      pubkey,
+      hasContent,
+      buildUnsignedDraft,
+      initialParentStuff,
+      highlightedText,
+      text,
+      mentions,
+      isPoll,
+      pollCreateData,
+      addClientTag,
+      isProtectedEvent,
+      isNsfw
+    ]
+  )
 
   const isDirty = useCallback(() => {
     if (!hasContent) return false
@@ -348,55 +376,55 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
       try {
         // Persist the content as a draft immediately, before the fallible relay
         // lookup and signing run, so an interrupted or failed send never loses it.
-        await saveDraft()
+        const saved = await saveDraft(false)
+        if (!saved) return
 
-        const resolvedAccount = await resolvePostAccount(targetAccount, getSignerForAccount)
-        if (!resolvedAccount) {
-          throw new Error(t('Failed to get the signer for the selected account'))
-        }
-        const { signer, pubkey: targetPubkey } = resolvedAccount
+        void postDraftService.send(saved.id, async () => {
+          const resolvedAccount = await resolvePostAccount(targetAccount, getSignerForAccount)
+          if (!resolvedAccount) {
+            throw new Error(t('Failed to get the signer for the selected account'))
+          }
+          const { signer, pubkey: targetPubkey } = resolvedAccount
 
-        const draftEvent = await createDraftEvent({
-          parentStuff: initialParentStuff,
-          highlightedText,
-          text,
-          mentions,
-          isPoll,
-          pollCreateData,
-          pubkey: targetPubkey,
-          addClientTag,
-          isProtectedEvent,
-          isNsfw
-        })
+          const draftEvent = await createDraftEvent({
+            parentStuff: initialParentStuff,
+            highlightedText,
+            text,
+            mentions,
+            isPoll,
+            pollCreateData,
+            pubkey: targetPubkey,
+            addClientTag,
+            isProtectedEvent,
+            isNsfw
+          })
 
-        const _additionalRelayUrls = [...additionalRelayUrls]
-        if (initialParentStuff && typeof initialParentStuff === 'string') {
-          _additionalRelayUrls.push(...getDefaultRelayUrls())
-        }
+          const _additionalRelayUrls = [...additionalRelayUrls]
+          if (initialParentStuff && typeof initialParentStuff === 'string') {
+            _additionalRelayUrls.push(...getDefaultRelayUrls())
+          }
 
-        const publishOptions = {
-          specifiedRelayUrls: isProtectedEvent ? additionalRelayUrls : undefined,
-          additionalRelayUrls: isPoll ? pollCreateData.relays : _additionalRelayUrls,
-          minPow,
-          skipAuthorRelayLookup: resolvedAccount.skipAuthorRelayLookup
-        }
+          const publishOptions = {
+            specifiedRelayUrls: isProtectedEvent ? additionalRelayUrls : undefined,
+            additionalRelayUrls: isPoll ? pollCreateData.relays : _additionalRelayUrls,
+            minPow,
+            skipAuthorRelayLookup: resolvedAccount.skipAuthorRelayLookup
+          }
 
-        // Hand off to the outbox: it surfaces the "Sending..." toast right away,
-        // then resolves relays → signs → moves the draft into the immutable
-        // pending queue → publishes, all in the background.
-        postDraftService.send({
-          id: draftIdRef.current,
-          pubkey: targetPubkey,
-          ownerPubkey: resolvedAccount.ownerPubkey,
-          createdAt: draftCreatedAtRef.current,
-          signer,
-          draftEvent,
-          minPow,
-          publishOptions,
-          parentEvent,
-          parentEventCoordinate:
-            typeof initialParentStuff === 'string' ? initialParentStuff : undefined,
-          highlightedText
+          return {
+            id: saved.id,
+            pubkey: targetPubkey,
+            ownerPubkey: resolvedAccount.ownerPubkey,
+            createdAt: saved.createdAt,
+            signer,
+            draftEvent,
+            minPow,
+            publishOptions,
+            parentEvent,
+            parentEventCoordinate:
+              typeof initialParentStuff === 'string' ? initialParentStuff : undefined,
+            highlightedText
+          }
         })
         close()
       } catch (error) {
@@ -437,69 +465,122 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
   }, [initialDraft])
 
   return (
-    <div className="pb-2">
-      {parentEvent && (
-        <>
-          <ParentEventPreview
-            parentEvent={parentEvent}
-            highlightedText={highlightedText}
-            onClick={onParentClick ? () => onParentClick(parentEvent) : undefined}
-          />
-          <div className="bg-border h-px" />
-        </>
-      )}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden sm:pb-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain *:shrink-0">
+        {parentEvent && (
+          <>
+            <ParentEventPreview
+              parentEvent={parentEvent}
+              highlightedText={highlightedText}
+              onClick={onParentClick ? () => onParentClick(parentEvent) : undefined}
+            />
+            <div className="bg-border h-px" />
+          </>
+        )}
 
-      <PostTextarea
-        ref={textareaRef}
-        text={text}
-        setText={setText}
-        initialContent={initialContent}
-        onSubmit={() => post()}
-        className={isPoll ? 'min-h-20' : 'min-h-52'}
-        onUploadStart={handleUploadStart}
-        onUploadProgress={handleUploadProgress}
-        onUploadEnd={handleUploadEnd}
-        postAsAccount={postAsAccount}
-        onPostAsAccountChange={setPostAsAccount}
-        allowAnonymous={!!initialParentStuff && !highlightedText}
-        previewPubkey={getPostAccountPreviewPubkey(postAsAccount ?? account)}
-        placeholder={highlightedText ? t('Write your thoughts about this highlight...') : undefined}
-        topRightActions={
-          <div className="flex items-center gap-1">
-            <DraftsButton onClick={() => onOpenDrafts?.()} />
-            <Button
-              type="submit"
-              size="sm"
-              disabled={!canPost}
-              // Don't let the press blur the editor: on mobile that dismisses the
-              // virtual keyboard and shifts the layout, so the first tap is eaten
-              // and the user has to tap "send" twice. Keeping focus fires post() now.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={post}
-              className="px-4 text-sm font-semibold shadow-sm"
-            >
-              {initialParentStuff
-                ? highlightedText
-                  ? t('Publish Highlight')
-                  : t('Reply')
-                : t('Post')}
-            </Button>
+        <PostTextarea
+          ref={textareaRef}
+          text={text}
+          setText={setText}
+          initialContent={initialContent}
+          onSubmit={() => post()}
+          onUploadStart={handleUploadStart}
+          onUploadProgress={handleUploadProgress}
+          onUploadEnd={handleUploadEnd}
+          postAsAccount={postAsAccount}
+          onPostAsAccountChange={setPostAsAccount}
+          allowAnonymous={!!initialParentStuff && !highlightedText}
+          previewPubkey={postingPubkey}
+          nipCdContext={nipCdContext}
+          placeholder={
+            highlightedText ? t('Write your thoughts about this highlight...') : undefined
+          }
+          topRightActions={
+            <div className="flex items-center gap-1">
+              <DraftsButton onClick={() => onOpenDrafts?.()} />
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!canPost}
+                // Don't let the press blur the editor: on mobile that dismisses the
+                // virtual keyboard and shifts the layout, so the first tap is eaten
+                // and the user has to tap "send" twice. Keeping focus fires post() now.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={post}
+                className="px-4 text-sm font-semibold shadow-sm"
+              >
+                {initialParentStuff
+                  ? highlightedText
+                    ? t('Publish Highlight')
+                    : t('Reply')
+                  : t('Post')}
+              </Button>
+            </div>
+          }
+        />
+
+        {isPoll && (
+          <div className="px-5 pb-3 sm:px-6">
+            <PollEditor
+              pollCreateData={pollCreateData}
+              setPollCreateData={setPollCreateData}
+              setIsPoll={setIsPoll}
+            />
           </div>
-        }
-      />
+        )}
 
-      {isPoll && (
-        <div className="px-5 pb-3 sm:px-6">
-          <PollEditor
-            pollCreateData={pollCreateData}
-            setPollCreateData={setPollCreateData}
-            setIsPoll={setIsPoll}
-          />
-        </div>
-      )}
+        {uploadProgresses.length > 0 && (
+          <div className="space-y-2 px-5.5 py-2 sm:px-7">
+            {uploadProgresses.map(({ file, progress, cancel }, index) => (
+              <div key={`${file.name}-${index}`} className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-muted-foreground mb-1 truncate text-xs">
+                    {file.name ?? t('Uploading...')}
+                  </div>
+                  <div className="bg-muted h-0.5 w-full overflow-hidden rounded-full">
+                    <div
+                      className="bg-primary h-full transition-[width] duration-200 ease-out"
+                      style={{ width: `${progress}%` }}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancel?.()
+                    handleUploadEnd(file)
+                  }}
+                  className="text-muted-foreground hover:text-foreground"
+                  title={t('Cancel')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {showMoreOptions && (
+          <>
+            <div className="bg-border h-px" />
+            <div className="p-5 sm:p-6">
+              <PostOptions
+                posting={false}
+                show={showMoreOptions}
+                addClientTag={addClientTag}
+                setAddClientTag={setAddClientTag}
+                isNsfw={isNsfw}
+                setIsNsfw={setIsNsfw}
+                minPow={minPow}
+                setMinPow={setMinPow}
+              />
+            </div>
+          </>
+        )}
+      </div>
 
       {!isPoll && (
-        <div className="flex items-center gap-2 px-3 py-2 sm:px-4">
+        <div className="flex shrink-0 items-center gap-2 px-3 py-2 sm:px-4">
           <div className="flex shrink-0 items-center gap-0.5">
             <Button
               variant="ghost"
@@ -541,40 +622,7 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
         </div>
       )}
 
-      <div className="bg-border h-px" />
-
-      {uploadProgresses.length > 0 && (
-        <div className="space-y-2 px-5.5 py-2 sm:px-7">
-          {uploadProgresses.map(({ file, progress, cancel }, index) => (
-            <div key={`${file.name}-${index}`} className="flex items-end gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-muted-foreground mb-1 truncate text-xs">
-                  {file.name ?? t('Uploading...')}
-                </div>
-                <div className="bg-muted h-0.5 w-full overflow-hidden rounded-full">
-                  <div
-                    className="bg-primary h-full transition-[width] duration-200 ease-out"
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  cancel?.()
-                  handleUploadEnd(file)
-                }}
-                className="text-muted-foreground hover:text-foreground"
-                title={t('Cancel')}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-4">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2 sm:px-4">
         <div className="flex items-center gap-0.5">
           <Uploader
             onUploadSuccess={({ url }) => {
@@ -611,6 +659,18 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
               <Smile />
             </Button>
           </ExpressionPickerDialog>
+          {!initialParentStuff && !highlightedText && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              title={t('Long-form article')}
+              aria-label={t('Long-form article')}
+              onClick={() => onOpenArticle?.()}
+            >
+              <FilePenLine />
+            </Button>
+          )}
           {!initialParentStuff && (
             <Button
               variant="ghost"
@@ -638,6 +698,7 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
             parentEvent={parentEvent}
             mentions={mentions}
             setMentions={setMentions}
+            onLoadingChange={(loading) => setMentionsResolvedFor(loading ? null : text)}
           />
           <div className="hidden items-center gap-2 sm:flex">
             <Button
@@ -665,24 +726,6 @@ const PostContent = forwardRef<TPostContentHandle, Props>(function PostContent(
           </div>
         </div>
       </div>
-
-      {showMoreOptions && (
-        <>
-          <div className="bg-border h-px" />
-          <div className="p-5 sm:p-6">
-            <PostOptions
-              posting={false}
-              show={showMoreOptions}
-              addClientTag={addClientTag}
-              setAddClientTag={setAddClientTag}
-              isNsfw={isNsfw}
-              setIsNsfw={setIsNsfw}
-              minPow={minPow}
-              setMinPow={setMinPow}
-            />
-          </div>
-        </>
-      )}
     </div>
   )
 })
@@ -712,10 +755,7 @@ async function createDraftEvent({
   isNsfw: boolean
   highlightedText?: string
 }) {
-  const { parentEvent, externalContent } =
-    typeof parentStuff === 'string'
-      ? { parentEvent: undefined, externalContent: parentStuff }
-      : { parentEvent: parentStuff, externalContent: undefined }
+  const parentEvent = typeof parentStuff === 'string' ? undefined : parentStuff
 
   if (highlightedText && parentEvent) {
     return createHighlightDraftEvent(highlightedText, text, parentEvent, mentions, {
@@ -725,8 +765,9 @@ async function createDraftEvent({
     })
   }
 
-  if (parentStuff && (externalContent || parentEvent?.kind !== kinds.ShortTextNote)) {
-    return await createCommentDraftEvent(text, parentStuff, mentions, {
+  if (parentStuff) {
+    return await createReplyDraftEvent(text, parentStuff, mentions, {
+      useNip22Replies: storage.getUseNip22Replies(),
       addClientTag,
       protectedEvent: isProtectedEvent,
       isNsfw
@@ -741,7 +782,6 @@ async function createDraftEvent({
   }
 
   return await createShortTextNoteDraftEvent(text, mentions, {
-    parentEvent,
     addClientTag,
     protectedEvent: isProtectedEvent,
     isNsfw

@@ -11,7 +11,7 @@ import {
   isReplaceableEvent,
   isReplyNoteEvent
 } from '@/lib/event'
-import { getInteractionRelayUrls } from '@/lib/relay'
+import { getDefaultRelayUrls, getInteractionRelayUrls, mergeRelayUrls } from '@/lib/relay'
 import { generateBech32IdFromETag } from '@/lib/tag'
 import client from '@/services/client.service'
 import indexedDb from '@/services/indexed-db.service'
@@ -50,6 +50,8 @@ class ThreadService {
 
   private threadListeners = new Map<string, Set<() => void>>()
   private allDescendantThreadsListeners = new Map<string, Set<() => void>>()
+  private changeListeners = new Set<() => void>()
+  private revision = 0
   private readonly EMPTY_ARRAY: string[] = []
   private readonly EMPTY_STRING_ARRAY: string[] = []
   private readonly EMPTY_MAP: Map<string, string[]> = new Map()
@@ -73,20 +75,17 @@ class ThreadService {
     }
 
     const _subscribe = async () => {
-      let authorReadRelays: string[] = []
       const logicalPubkey = rootInfo.type === 'I' ? undefined : rootInfo.logicalPubkey
-      if (logicalPubkey) {
-        const relayList = await client.fetchRelayList(logicalPubkey)
-        authorReadRelays = relayList.read
-      }
-      const seenOnRelayUrls = event ? client.getSeenEventRelayUrls(event.id) : []
+      const relayList = logicalPubkey ? await client.fetchRelayList(logicalPubkey) : undefined
       const rootRelayUrls = rootInfo.type === 'A' && rootInfo.relay ? [rootInfo.relay] : []
-      const relayUrls = getInteractionRelayUrls({
-        authorReadRelays,
-        seenOnRelays: seenOnRelayUrls,
-        extraRelays: rootRelayUrls,
-        isProtected: !!(event && isProtectedEvent(event))
-      })
+      const relayUrls = event
+        ? getInteractionRelayUrls({
+            authorReadRelays: relayList?.read ?? [],
+            seenOnRelays: client.getSeenEventRelayUrls(event.id),
+            isProtected: isProtectedEvent(event),
+            rootRelayUrls
+          })
+        : mergeRelayUrls(5, getDefaultRelayUrls())
 
       const filters: (Omit<Filter, 'since' | 'until'> & {
         limit: number
@@ -293,6 +292,10 @@ class ThreadService {
       this.notifyThreadUpdate(key)
       this.notifyAllDescendantThreadsUpdate(key)
     }
+    if (topologyChanged) {
+      this.revision++
+      this.changeListeners.forEach((listener) => listener())
+    }
   }
 
   getAncestorChain(currentKey: string, rootKey: string): string[] {
@@ -318,6 +321,34 @@ class ThreadService {
 
   getThread(stuffKey: string): string[] {
     return this.threadMap.get(stuffKey) ?? this.EMPTY_ARRAY
+  }
+
+  /** Count already-loaded descendants, without resolving bodies or subscribing to relays. */
+  getLoadedReplyCount(stuffKey: string, eventId?: string): number {
+    const roots = new Set([stuffKey, ...(eventId ? [eventId] : [])])
+    const visited = new Set(roots)
+    const pending = [...roots]
+    const replies = new Set<string>()
+    while (pending.length) {
+      for (const id of this.getThread(pending.pop()!)) {
+        if (visited.has(id)) continue
+        visited.add(id)
+        replies.add(id)
+        pending.push(id)
+      }
+    }
+    return replies.size
+  }
+
+  getRevision() {
+    return this.revision
+  }
+
+  listenChanges(listener: () => void) {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
   }
 
   getAllDescendantThreads(stuffKey: string): Map<string, string[]> {

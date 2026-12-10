@@ -1,6 +1,9 @@
+import { useMutedNoteNotifications } from '@/hooks/useMutedNoteNotifications'
+import { copyText } from '@/lib/native-system'
 import { formatError } from '@/lib/error'
 import {
   getEventAuthorPubkey,
+  getEventKey,
   getNoteBech32Id,
   getReplaceableCoordinateFromEvent,
   isProtectedEvent,
@@ -18,6 +21,7 @@ import { useMuteList } from '@/providers/MuteListProvider'
 import { useNostr } from '@/providers/NostrProvider'
 import { usePinList } from '@/providers/PinListProvider'
 import client from '@/services/client.service'
+import dialogService from '@/services/dialog.service'
 import {
   Bell,
   BellOff,
@@ -34,8 +38,9 @@ import {
   TriangleAlert
 } from 'lucide-react'
 import { Event, kinds } from 'nostr-tools'
-import { useMemo } from 'react'
+import { type RefObject, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import RelayIcon from '../RelayIcon'
 
 export interface SubMenuAction {
@@ -56,6 +61,7 @@ export interface MenuAction {
 
 interface UseMenuActionsProps {
   event: Event
+  menuTriggerRef: RefObject<HTMLButtonElement | null>
   closeDrawer: () => void
   showSubMenuActions: (subMenu: SubMenuAction[], title: string) => void
   setIsRawEventDialogOpen: (open: boolean) => void
@@ -65,6 +71,7 @@ interface UseMenuActionsProps {
 
 export function useMenuActions({
   event,
+  menuTriggerRef,
   closeDrawer,
   showSubMenuActions,
   setIsRawEventDialogOpen,
@@ -80,6 +87,8 @@ export function useMenuActions({
     return Array.from(new Set(currentBrowsingRelayUrls.concat(favoriteRelays)))
   }, [currentBrowsingRelayUrls, favoriteRelays])
   const { mutePubkeyPublicly, mutePubkeyPrivately, unmutePubkey, mutePubkeySet } = useMuteList()
+  const { mutedNoteKeys, setNoteMuted } = useMutedNoteNotifications()
+  const areNotificationsMuted = mutedNoteKeys.has(getEventKey(event))
   const { pinnedEventHexIdSet, pin, unpin } = usePinList()
   const { addBookmark, removeBookmark } = useBookmarks()
   const authorPubkey = getEventAuthorPubkey(event)
@@ -93,34 +102,31 @@ export function useMenuActions({
   }, [bookmarkListEvent, event])
 
   const broadcastSubMenu: SubMenuAction[] = useMemo(() => {
-    const items = []
-    if (pubkey && event.pubkey === pubkey) {
-      items.push({
-        label: <div className="text-start"> {t('Optimal relays')}</div>,
+    const items: SubMenuAction[] = [
+      {
+        label: <div className="text-start">{t('Optimal relays')}</div>,
         onClick: async () => {
           closeDrawer()
-          const promise = async () => {
+          const getErrorMessage = (err: unknown) =>
+            t('Failed to republish to optimal relays: {{error}}', {
+              error: formatError(err).join('; ')
+            })
+
+          try {
             const relays = await client.determineTargetRelays(event)
-            if (relays?.length) {
-              await client.publishEvent(relays, event)
-            }
+            if (!relays.length) return
+
+            toastPromise(client.publishEvent(relays, event), {
+              loading: t('Republishing...'),
+              success: t('Successfully republished to optimal relays'),
+              error: getErrorMessage
+            })
+          } catch (err) {
+            toast.error(getErrorMessage(err))
           }
-          toastPromise(promise, {
-            loading: t('Republishing...'),
-            success: () => {
-              return t(
-                "Successfully republish to optimal relays (your write relays and mentioned users' read relays)"
-              )
-            },
-            error: (err) => {
-              return t('Failed to republish to optimal relays: {{error}}', {
-                error: err.message
-              })
-            }
-          })
         }
-      })
-    }
+      }
+    ]
 
     if (relaySets.length) {
       items.push(
@@ -180,7 +186,7 @@ export function useMenuActions({
     }
 
     return items
-  }, [pubkey, relayUrls, relaySets])
+  }, [closeDrawer, event, relayUrls, relaySets, t])
 
   const menuActions: MenuAction[] = useMemo(() => {
     const actions: MenuAction[] = [
@@ -188,7 +194,7 @@ export function useMenuActions({
         icon: Copy,
         label: t('Copy event ID'),
         onClick: () => {
-          navigator.clipboard.writeText(getNoteBech32Id(event))
+          copyText(getNoteBech32Id(event))
           closeDrawer()
         }
       },
@@ -196,7 +202,7 @@ export function useMenuActions({
         icon: Copy,
         label: t('Copy user ID'),
         onClick: () => {
-          navigator.clipboard.writeText(pubkeyToNpub(authorPubkey) ?? '')
+          copyText(pubkeyToNpub(authorPubkey) ?? '')
           closeDrawer()
         }
       },
@@ -204,7 +210,7 @@ export function useMenuActions({
         icon: Link,
         label: t('Copy share link'),
         onClick: () => {
-          navigator.clipboard.writeText(toJumbleNote(event))
+          copyText(toJumbleNote(event))
           closeDrawer()
         }
       },
@@ -212,7 +218,7 @@ export function useMenuActions({
         icon: Copy,
         label: t('Copy note content'),
         onClick: () => {
-          navigator.clipboard.writeText(event.content)
+          copyText(event.content)
           closeDrawer()
         }
       },
@@ -283,6 +289,29 @@ export function useMenuActions({
       })
     }
 
+    if (pubkey) {
+      actions.push({
+        icon: areNotificationsMuted ? Bell : BellOff,
+        label: areNotificationsMuted ? t('Unmute notifications') : t('Mute notifications'),
+        onClick: async () => {
+          closeDrawer()
+          if (
+            areNotificationsMuted ||
+            (await dialogService.confirm(
+              t(
+                'Notifications related to this note will be muted on this device only. This setting won’t sync to other devices.'
+              ),
+              menuTriggerRef.current ?? undefined
+            ))
+          ) {
+            setNoteMuted(event, !areNotificationsMuted)
+          }
+        },
+        className: 'text-destructive hover:text-destructive focus:text-destructive',
+        separator: true
+      })
+    }
+
     if (pubkey && authorPubkey !== pubkey) {
       if (isMuted) {
         actions.push({
@@ -292,8 +321,7 @@ export function useMenuActions({
             closeDrawer()
             unmutePubkey(authorPubkey)
           },
-          className: 'text-destructive focus:text-destructive',
-          separator: true
+          className: 'text-destructive focus:text-destructive'
         })
       } else {
         actions.push(
@@ -304,8 +332,7 @@ export function useMenuActions({
               closeDrawer()
               mutePubkeyPrivately(authorPubkey)
             },
-            className: 'text-destructive focus:text-destructive',
-            separator: true
+            className: 'text-destructive focus:text-destructive'
           },
           {
             icon: BellOff,
@@ -354,6 +381,9 @@ export function useMenuActions({
     pubkey,
     isMuted,
     isBookmarked,
+    areNotificationsMuted,
+    menuTriggerRef,
+    setNoteMuted,
     isSmallScreen,
     broadcastSubMenu,
     pinnedEventHexIdSet,

@@ -1,4 +1,3 @@
-import { useSecondaryPage } from '@/PageManager'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SPECIAL_TRUST_SCORE_FILTER_ID } from '@/constants'
@@ -14,12 +13,13 @@ import { useUserTrust } from '@/providers/UserTrustProvider'
 import { Event } from 'nostr-tools'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import ClickableCard from '../ClickableCard'
+import NavigableCard from '@/components/NavigableCard'
 import ClientTag from '../ClientTag'
 import Collapsible from '../Collapsible'
 import Content from '../Content'
 import { FormattedTimestamp } from '../FormattedTimestamp'
 import Nip05 from '../Nip05'
+import MutedNoteBadge from '../MutedNoteBadge'
 import NoteOptions from '../NoteOptions'
 import OpBadge from '../OpBadge'
 import ParentNotePreview from '../ParentNotePreview'
@@ -49,7 +49,6 @@ export default function ReplyNote({
 }) {
   const { t } = useTranslation()
   const { isSmallScreen } = useScreenSize()
-  const { push } = useSecondaryPage()
   const { mutePubkeySet } = useMuteList()
   const { getMinTrustScore, meetsMinTrustScore } = useUserTrust()
   const { hideContentMentioningMutedUsers, autoLoadProfilePicture } = useContentPolicy()
@@ -110,30 +109,33 @@ export default function ReplyNote({
   ])
 
   return (
-    <ClickableCard
+    <NavigableCard
       className={cn(
         'clickable relative pb-3 transition-colors duration-500',
         highlight ? 'bg-primary/40' : '',
         className
       )}
-      onClick={() => push(toNote(event))}
+      to={toNote(event)}
     >
       {hasReplies &&
         !hideThreadGuide &&
         (autoLoadProfilePicture ? (
-          <div className="bg-border absolute inset-s-8.25 top-14 bottom-0 z-20 w-0.5" />
+          <div className="bg-border absolute inset-s-8.25 top-14 bottom-0 z-0 w-0.5" />
         ) : (
-          <div className="absolute inset-s-2 top-5 bottom-0 z-20 w-3 rounded-ss-lg border-s-2 border-t-2" />
+          <div className="absolute inset-s-2 top-5 bottom-0 z-0 w-3 rounded-ss-lg border-s-2 border-t-2" />
         ))}
-      <Collapsible>
+      {/* Include the nested reply indent in the clipping area for image strips. */}
+      <Collapsible className="-ms-[var(--reply-note-indent,0px)]">
         <div
           className={cn(
             'flex items-start gap-2 pe-4 pt-3',
-            autoLoadProfilePicture || hideThreadGuide ? 'ps-4' : 'ps-7'
+            autoLoadProfilePicture || hideThreadGuide
+              ? 'ps-[calc(1rem+var(--reply-note-indent,0px))]'
+              : 'ps-[calc(1.75rem+var(--reply-note-indent,0px))]'
           )}
         >
           <UserAvatar userId={event.pubkey} size="medium" className="mt-0.5 shrink-0" />
-          <div className="w-full overflow-hidden">
+          <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
               <div className="w-0 flex-1">
                 <div className="flex items-center gap-1">
@@ -143,6 +145,7 @@ export default function ReplyNote({
                     skeletonClassName="h-3"
                   />
                   {opPubkey === event.pubkey && <OpBadge />}
+                  <MutedNoteBadge event={event} />
                   <TrustScoreBadge pubkey={event.pubkey} className="size-3.5!" />
                   <ClientTag event={event} />
                 </div>
@@ -165,14 +168,21 @@ export default function ReplyNote({
               <ParentNotePreview
                 className="mt-2"
                 eventId={parentEventId}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onClickParent()
-                }}
+                onClick={onClickParent}
               />
             )}
             {show ? (
-              <Content className="mt-2" event={event} />
+              <Content
+                className={cn(
+                  'relative mt-2 [--image-strip-bleed:1rem]',
+                  autoLoadProfilePicture
+                    ? '[--image-strip-bleed-start:calc(3.75rem+var(--reply-note-indent,0px))]'
+                    : hideThreadGuide
+                      ? '[--image-strip-bleed-start:calc(1rem+var(--reply-note-indent,0px))]'
+                      : '[--image-strip-bleed-start:calc(1.75rem+var(--reply-note-indent,0px))]'
+                )}
+                event={event}
+              />
             ) : (
               <Button
                 variant="outline"
@@ -208,7 +218,7 @@ export default function ReplyNote({
           displayTopZapsAndLikes
         />
       )}
-    </ClickableCard>
+    </NavigableCard>
   )
 }
 

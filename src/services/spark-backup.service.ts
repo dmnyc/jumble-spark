@@ -104,7 +104,10 @@ class SparkBackupService {
       console.error('[SparkBackup] Error type:', error instanceof Error ? error.constructor.name : typeof error)
       console.error('[SparkBackup] Error message:', error instanceof Error ? error.message : String(error))
       console.error('[SparkBackup] Error stack:', error instanceof Error ? error.stack : 'N/A')
-      throw new Error(`Failed to save encrypted backup to Nostr relays: ${error instanceof Error ? error.message : String(error)}`)
+      throw new Error(
+        `Failed to save encrypted backup to Nostr relays: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      )
     }
   }
 
@@ -222,7 +225,7 @@ class SparkBackupService {
       console.log('[SparkBackup] Deletion event published')
     } catch (error) {
       console.error('[SparkBackup] Failed to delete backup:', error)
-      throw new Error('Failed to delete backup from Nostr relays')
+      throw new Error('Failed to delete backup from Nostr relays', { cause: error })
     }
   }
 
@@ -336,7 +339,7 @@ class SparkBackupService {
       return availabilityMap
     } catch (error) {
       console.error('[SparkBackup] Failed to check backup availability:', error)
-      throw new Error('Failed to check backup availability on relays')
+      throw new Error('Failed to check backup availability on relays', { cause: error })
     }
   }
 
@@ -395,7 +398,7 @@ class SparkBackupService {
       console.log('[SparkBackup] Encrypted backup file downloaded:', filename)
     } catch (error) {
       console.error('[SparkBackup] Failed to download backup file:', error)
-      throw new Error('Failed to create backup file')
+      throw new Error('Failed to create backup file', { cause: error })
     }
   }
 

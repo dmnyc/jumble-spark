@@ -1,12 +1,9 @@
+import { supportsDirectMessages } from '@/lib/platform-capabilities'
 import Emoji from '@/components/Emoji'
 import ExpressionPickerDialog from '@/components/ExpressionPickerDialog'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
-import {
-  SettingsGroup,
-  SettingsPageContainer,
-  SettingsRow
-} from '@/components/ui/settings'
+import { SettingsGroup, SettingsPageContainer, SettingsRow } from '@/components/ui/settings'
 import { Switch } from '@/components/ui/switch'
 import { MEDIA_AUTO_LOAD_POLICY, NSFW_DISPLAY_POLICY } from '@/constants'
 import { LocalizedLanguageNames, TLanguage } from '@/i18n'
@@ -14,7 +11,6 @@ import SecondaryPageLayout from '@/layouts/SecondaryPageLayout'
 import { isSupportCheckConnectionType } from '@/lib/utils'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
 import { useUserPreferences } from '@/providers/UserPreferencesProvider'
-import localStorage from '@/services/local-storage.service'
 import { TMediaAutoLoadPolicy, TNsfwDisplayPolicy } from '@/types'
 import { SelectValue } from '@radix-ui/react-select'
 import { RotateCcw } from 'lucide-react'
@@ -44,12 +40,16 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
     quickReactionEmoji,
     updateQuickReactionEmoji,
     showLinkPreviews,
-    updateShowLinkPreviews
+    updateShowLinkPreviews,
+    enableDm,
+    updateEnableDm,
+    useNip22Replies,
+    updateUseNip22Replies,
+    showFeedTopics,
+    updateShowFeedTopics,
+    showFeedPopularNotes,
+    updateShowFeedPopularNotes
   } = useUserPreferences()
-  const [disableNotificationSync, setDisableNotificationSync] = useState(
-    localStorage.getDisableNotificationSync()
-  )
-
   const handleLanguageChange = (value: TLanguage) => {
     i18n.changeLanguage(value)
     setLanguage(value)
@@ -128,9 +128,7 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
             htmlFor="video-loop"
             title={t('Video loop')}
             description={t('Automatically replay videos when they end')}
-            control={
-              <Switch id="video-loop" checked={videoLoop} onCheckedChange={setVideoLoop} />
-            }
+            control={<Switch id="video-loop" checked={videoLoop} onCheckedChange={setVideoLoop} />}
           />
         </SettingsGroup>
 
@@ -169,6 +167,60 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
           />
           <DefaultTrustScoreFilter />
           <MutedWords />
+        </SettingsGroup>
+
+        <SettingsGroup
+          title={t('Feed sidebar')}
+          description={t('Shown beside your feed in single-column mode on wide screens.')}
+        >
+          <SettingsRow
+            htmlFor="show-feed-topics"
+            title={t('Feed topics')}
+            control={
+              <Switch
+                id="show-feed-topics"
+                checked={showFeedTopics}
+                onCheckedChange={updateShowFeedTopics}
+              />
+            }
+          />
+          <SettingsRow
+            htmlFor="show-feed-popular-notes"
+            title={t('Trending Notes')}
+            control={
+              <Switch
+                id="show-feed-popular-notes"
+                checked={showFeedPopularNotes}
+                onCheckedChange={updateShowFeedPopularNotes}
+              />
+            }
+          />
+        </SettingsGroup>
+
+        <SettingsGroup title={t('Features')}>
+          <SettingsRow
+            htmlFor="use-nip22-replies"
+            title={t('Use NIP-22 replies (kind 1111)')}
+            description={t(
+              'Reply to text notes (kind 1) with NIP-22 comments (kind 1111). These replies may not be visible in some clients.'
+            )}
+            control={
+              <Switch
+                id="use-nip22-replies"
+                checked={useNip22Replies}
+                onCheckedChange={updateUseNip22Replies}
+              />
+            }
+          />
+          {supportsDirectMessages() && (
+            <SettingsRow
+              htmlFor="enable-dm"
+              title={t('Enable Direct Messages')}
+              control={
+                <Switch id="enable-dm" checked={enableDm} onCheckedChange={updateEnableDm} />
+              }
+            />
+          )}
         </SettingsGroup>
 
         <SettingsGroup title={t('Reactions')}>
@@ -214,24 +266,6 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
               }
             />
           )}
-        </SettingsGroup>
-
-        <SettingsGroup title={t('Notifications')}>
-          <SettingsRow
-            htmlFor="disable-notification-sync"
-            title={t('Do not sync notification read status')}
-            description={t('Only update read status locally without publishing to relays')}
-            control={
-              <Switch
-                id="disable-notification-sync"
-                checked={disableNotificationSync}
-                onCheckedChange={(checked) => {
-                  setDisableNotificationSync(checked)
-                  localStorage.setDisableNotificationSync(checked)
-                }}
-              />
-            }
-          />
         </SettingsGroup>
       </SettingsPageContainer>
     </SecondaryPageLayout>
