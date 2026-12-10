@@ -223,7 +223,7 @@ export default function CustomThemeEditorDialog({
             {initialTheme ? t('Edit custom theme') : t('Create custom theme')}
           </DialogTitle>
           <DialogDescription>
-            {t('Compatible with Ditto and Sidecar Nostr themes (kind:16767 & kind:36767).')}
+            {t('Published as Nostr custom theme events (kind:16767 & kind:36767).')}
           </DialogDescription>
         </DialogHeader>
 

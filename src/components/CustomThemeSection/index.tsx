@@ -241,7 +241,7 @@ export default function CustomThemeSection() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {t('Design, save, and import Ditto-compatible themes (kind:16767 & kind:36767).')}
+          {t('Design, save, and import Nostr custom themes (kind:16767 & kind:36767).')}
         </p>
         <div className="flex items-center gap-2">
           {pubkey && (
@@ -333,7 +333,9 @@ export default function CustomThemeSection() {
           <Palette className="size-7 text-muted-foreground/70" />
           <div className="text-sm font-medium">{t('No saved custom themes yet')}</div>
           <p className="max-w-sm text-xs text-muted-foreground">
-            {t('Create your own theme design or paste a Ditto/Sidecar theme naddr above to get started.')}
+            {t(
+              'Create your own theme design or paste a Nostr theme naddr or npub above to get started.'
+            )}
           </p>
         </div>
       ) : (

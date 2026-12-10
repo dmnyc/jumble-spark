@@ -1446,16 +1446,16 @@ export default {
     'Custom themes': 'Custom themes',
     'Overridden while custom theme "{{title}}" is active.':
       'Overridden while custom theme "{{title}}" is active.',
-    'Design, save, and import Ditto-compatible themes (kind:16767 & kind:36767).':
-      'Design, save, and import Ditto-compatible themes (kind:16767 & kind:36767).',
+    'Design, save, and import Nostr custom themes (kind:16767 & kind:36767).':
+      'Design, save, and import Nostr custom themes (kind:16767 & kind:36767).',
     'Sync from Nostr': 'Sync from Nostr',
     'New theme': 'New theme',
     'Import by naddr1... or npub1...': 'Import by naddr1... or npub1...',
     'Found {{count}} theme(s)': 'Found {{count}} theme(s)',
     'Import & apply': 'Import & apply',
     'No saved custom themes yet': 'No saved custom themes yet',
-    'Create your own theme design or paste a Ditto/Sidecar theme naddr above to get started.':
-      'Create your own theme design or paste a Ditto/Sidecar theme naddr above to get started.',
+    'Create your own theme design or paste a Nostr theme naddr or npub above to get started.':
+      'Create your own theme design or paste a Nostr theme naddr or npub above to get started.',
     Local: 'Local',
     'Sync design to Nostr (kind:36767)': 'Sync design to Nostr (kind:36767)',
     'Publish as active profile theme (kind:16767)': 'Publish as active profile theme (kind:16767)',
@@ -1465,8 +1465,8 @@ export default {
     'Delete theme': 'Delete theme',
     'Edit custom theme': 'Edit custom theme',
     'Create custom theme': 'Create custom theme',
-    'Compatible with Ditto and Sidecar Nostr themes (kind:16767 & kind:36767).':
-      'Compatible with Ditto and Sidecar Nostr themes (kind:16767 & kind:36767).',
+    'Published as Nostr custom theme events (kind:16767 & kind:36767).':
+      'Published as Nostr custom theme events (kind:16767 & kind:36767).',
     'Custom Theme Preview': 'Custom Theme Preview',
     Accent: 'Accent',
     'Notes, profiles, and sidebars adapt smoothly to your palette and typography.':

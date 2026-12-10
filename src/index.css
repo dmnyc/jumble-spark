@@ -428,7 +428,7 @@ html[dir='rtl'] .markdown-table-scroll {
   }
 }
 
-/* Custom themes (Ditto / Sidecar kind:16767 & kind:36767) */
+/* Nostr custom themes (kind:16767 & kind:36767) */
 html.has-custom-theme {
   font-family: var(--custom-theme-font-body, var(--font-sans)), var(--font-sans);
 }
