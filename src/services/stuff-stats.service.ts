@@ -45,10 +45,21 @@ type TCachedStuffStats = Partial<TStuffStats> & {
   [relayCursors]?: Map<string, { filterKey: string; since: number }>
 }
 
+// Stats for a replaceable event are kept under its coordinate, but an
+// interaction with it names whichever version it was made against: a zap or
+// reaction sent before a republish carries the old version's id, so the
+// coordinate's stats have to look every version up and file them together.
+type TStatsTarget = { key: string; ids: string[] }
+
+function toStatsKey(key: string | undefined, target?: TStatsTarget) {
+  return key && target?.ids.includes(key) ? target.key : key
+}
+
 class StuffStatsService {
   static instance: StuffStatsService
   private stuffStatsMap = new BoundedMap<string, TCachedStuffStats>({ maxSize: 2_000 })
   private stuffStatsSubscribers = new Map<string, Set<() => void>>()
+  private versionIdsMap = new BoundedMap<string, string[]>({ maxSize: 500 })
 
   constructor() {
     if (!StuffStatsService.instance) {
@@ -74,17 +85,34 @@ class StuffStatsService {
     const replaceableCoordinate =
       event && isReplaceableEvent(event.kind) ? getReplaceableCoordinateFromEvent(event) : undefined
 
+    const relays = event
+      ? getInteractionRelayUrls({
+          authorReadRelays: relayList?.read ?? [],
+          seenOnRelays: client.getSeenEventRelayUrls(event.id),
+          isProtected: isProtectedEvent(event)
+        })
+      : mergeRelayUrls(5, getDefaultRelayUrls())
+
+    const target: TStatsTarget | undefined =
+      event && replaceableCoordinate
+        ? {
+            key: replaceableCoordinate,
+            ids: await this.fetchVersionIds(event, replaceableCoordinate, relays)
+          }
+        : undefined
+    const targetIds = target?.ids ?? (event ? [event.id] : [])
+
     const filters: Filter[] = []
 
     if (event) {
       filters.push(
         {
-          '#e': [event.id],
+          '#e': targetIds,
           kinds: [kinds.Reaction],
           limit: 500
         },
         {
-          '#e': [event.id],
+          '#e': targetIds,
           kinds: [kinds.Repost, kinds.GenericRepost],
           limit: 100
         }
@@ -114,7 +142,7 @@ class StuffStatsService {
 
     if (event && authorProfile?.lightningAddress) {
       filters.push({
-        '#e': [event.id],
+        '#e': targetIds,
         kinds: [kinds.Zap],
         limit: 500
       })
@@ -132,7 +160,7 @@ class StuffStatsService {
       filters.push(
         event
           ? {
-              '#e': [event.id],
+              '#e': targetIds,
               authors: [pubkey],
               kinds:
                 event.kind === kinds.ShortTextNote
@@ -156,7 +184,7 @@ class StuffStatsService {
 
       if (event && authorProfile?.lightningAddress) {
         filters.push({
-          '#e': [event.id],
+          '#e': targetIds,
           '#P': [pubkey],
           kinds: [kinds.Zap]
         })
@@ -170,14 +198,6 @@ class StuffStatsService {
         }
       }
     }
-
-    const relays = event
-      ? getInteractionRelayUrls({
-          authorReadRelays: relayList?.read ?? [],
-          seenOnRelays: client.getSeenEventRelayUrls(event.id),
-          isProtected: isProtectedEvent(event)
-        })
-      : mergeRelayUrls(5, getDefaultRelayUrls())
 
     const startedAt = dayjs().unix()
     // The same cache item can be queried with a different event version or account.
@@ -199,7 +219,7 @@ class StuffStatsService {
           urls,
           since === undefined ? filters : filters.map((f) => ({ ...f, since })),
           {
-            onevent: (evt) => this.updateStuffStatsByEvents([evt]),
+            onevent: (evt) => this.updateStuffStatsByEvents([evt], target),
             onReadComplete: (url) => completedRelays.add(url)
           }
         )
@@ -220,6 +240,25 @@ class StuffStatsService {
       updatedAt: Math.max(currentStats?.updatedAt ?? 0, startedAt)
     })
     return this.stuffStatsMap.get(key) ?? {}
+  }
+
+  // Every published version of a replaceable event, the current one included.
+  // A republish adds a version, so the cached list is refreshed whenever the
+  // current event isn't in it; older versions never disappear, so a list that
+  // already has the current event is complete.
+  private async fetchVersionIds(event: Event, coordinate: string, relays: string[]) {
+    const cached = this.versionIdsMap.get(coordinate) ?? []
+    if (cached.includes(event.id)) return cached
+
+    const d = event.tags.find(tagNameEquals('d'))?.[1]
+    if (d === undefined) return [event.id]
+
+    const versions = await client
+      .fetchEvents(relays, { kinds: [event.kind], authors: [event.pubkey], '#d': [d] })
+      .catch(() => [])
+    const ids = Array.from(new Set([event.id, ...cached, ...versions.map((version) => version.id)]))
+    this.versionIdsMap.set(coordinate, ids)
+    return ids
   }
 
   subscribeStuffStats(stuffKey: string, callback: () => void) {
@@ -270,20 +309,20 @@ class StuffStatsService {
     return eventId
   }
 
-  updateStuffStatsByEvents(events: Event[]) {
+  updateStuffStatsByEvents(events: Event[], target?: TStatsTarget) {
     const targetKeySet = new Set<string>()
     events.forEach((evt) => {
       let targetKey: string | undefined
       if (evt.kind === kinds.Reaction) {
-        targetKey = this.addLikeByEvent(evt)
+        targetKey = this.addLikeByEvent(evt, target)
       } else if (evt.kind === ExtendedKind.EXTERNAL_CONTENT_REACTION) {
         targetKey = this.addExternalContentLikeByEvent(evt)
       } else if (evt.kind === kinds.Repost || evt.kind === kinds.GenericRepost) {
-        targetKey = this.addRepostByEvent(evt)
+        targetKey = this.addRepostByEvent(evt, target)
       } else if (evt.kind === kinds.Zap) {
         // Zap receipts need an async issuer check before counting; the
         // method validates the receipt and notifies subscribers itself.
-        this.addZapByEvent(evt)
+        this.addZapByEvent(evt, target)
       }
       if (targetKey) {
         targetKeySet.add(targetKey)
@@ -294,12 +333,13 @@ class StuffStatsService {
     })
   }
 
-  private addLikeByEvent(evt: Event) {
+  private addLikeByEvent(evt: Event, target?: TStatsTarget) {
     let targetEventKey
     targetEventKey = evt.tags.findLast(tagNameEquals('a'))?.[1]
     if (!targetEventKey) {
       targetEventKey = evt.tags.findLast(tagNameEquals('e'))?.[1]
     }
+    targetEventKey = toStatsKey(targetEventKey, target)
 
     if (!targetEventKey) {
       return
@@ -371,12 +411,13 @@ class StuffStatsService {
     return target
   }
 
-  private addRepostByEvent(evt: Event) {
+  private addRepostByEvent(evt: Event, target?: TStatsTarget) {
     let targetEventKey
     targetEventKey = evt.tags.find(tagNameEquals('a'))?.[1]
     if (!targetEventKey) {
       targetEventKey = evt.tags.find(tagNameEquals('e'))?.[1]
     }
+    targetEventKey = toStatsKey(targetEventKey, target)
 
     if (!targetEventKey) {
       return
@@ -393,7 +434,7 @@ class StuffStatsService {
     return targetEventKey
   }
 
-  private async addZapByEvent(evt: Event) {
+  private async addZapByEvent(evt: Event, target?: TStatsTarget) {
     const info = getZapInfoFromEvent(evt)
     if (!info) return
     const { originalEventId, senderPubkey, invoice, amount, comment } = info
@@ -402,9 +443,16 @@ class StuffStatsService {
     const valid = await lightning.validateZapReceipt(evt)
     if (!valid) return
 
+    // A zap on a replaceable event names its coordinate when the zap request
+    // carried it, and otherwise only the version it was sent to.
+    const targetKey =
+      toStatsKey(evt.tags.findLast(tagNameEquals('a'))?.[1], target) ??
+      toStatsKey(originalEventId, target)
+    if (!targetKey) return
+
     this.addZap(
       senderPubkey,
-      originalEventId,
+      targetKey,
       invoice,
       amount,
       comment,
