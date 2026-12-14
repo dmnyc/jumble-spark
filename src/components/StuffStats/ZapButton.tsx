@@ -1,7 +1,7 @@
 import { LONG_PRESS_THRESHOLD } from '@/constants'
 import { useStuffStatsById } from '@/hooks/useStuffStatsById'
 import { useStuff } from '@/hooks/useStuff'
-import { getEventAuthorPubkey } from '@/lib/event'
+import { getEventAuthorPubkey, getEventKey } from '@/lib/event'
 import { getLightningAddressFromProfile } from '@/lib/lightning'
 import { cn } from '@/lib/utils'
 import { useNostr } from '@/providers/NostrProvider'
@@ -64,7 +64,7 @@ export default function ZapButton({ stuff }: { stuff: Event | string }) {
       }
       stuffStatsService.addZap(
         pubkey,
-        event.id,
+        getEventKey(event),
         zapResult.invoice,
         defaultZapSats,
         defaultZapComment

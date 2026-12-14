@@ -1,4 +1,5 @@
 import { useStuffStatsById } from '@/hooks/useStuffStatsById'
+import { getEventKey } from '@/lib/event'
 import { formatAmount } from '@/lib/lightning'
 import { toNote, toProfile } from '@/lib/link'
 import { useScreenSize } from '@/providers/ScreenSizeProvider'
@@ -18,10 +19,10 @@ const SHOW_COUNT = 20
 export default function ZapList({ event }: { event: Event }) {
   const { t } = useTranslation()
   const { isSmallScreen } = useScreenSize()
-  const noteStats = useStuffStatsById(event.id)
+  const noteStats = useStuffStatsById(getEventKey(event))
   const filteredZaps = useMemo(() => {
     return (noteStats?.zaps ?? []).sort((a, b) => b.amount - a.amount)
-  }, [noteStats, event.id])
+  }, [noteStats])
 
   const [showCount, setShowCount] = useState(SHOW_COUNT)
   const bottomRef = useRef<HTMLDivElement | null>(null)
