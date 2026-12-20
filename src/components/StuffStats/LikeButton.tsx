@@ -203,8 +203,10 @@ export default function LikeButton({ stuff }: { stuff: Event | string }) {
           {latestReaction ? (
             <span
               className={cn(
-                'flex shrink-0 items-center justify-center overflow-hidden leading-none',
-                isSmallScreen ? 'size-5 text-lg' : 'size-4 text-base'
+                // No overflow clipping: on 1x displays a native emoji glyph is wider than its
+                // 1em box and would be cut off. The extra width keeps it clear of the count.
+                'flex shrink-0 items-center justify-center leading-none',
+                isSmallScreen ? 'h-5 w-6 text-lg' : 'h-4 w-5 text-base'
               )}
             >
               <Emoji
