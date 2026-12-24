@@ -1,4 +1,5 @@
 import { useTranslatedEvent } from '@/hooks'
+import { resolveLegacyMentions } from '@/lib/legacy-mention'
 import { getEmojiInfosFromEmojiTags } from '@/lib/tag'
 import { Event } from 'nostr-tools'
 import { useMemo } from 'react'
@@ -16,7 +17,7 @@ export default function NormalContentPreview({
 
   return (
     <Content
-      content={translatedEvent?.content ?? event.content}
+      content={resolveLegacyMentions(event, translatedEvent?.content)}
       className={className}
       emojiInfos={emojiInfos}
     />
