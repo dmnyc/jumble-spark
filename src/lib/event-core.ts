@@ -2,6 +2,7 @@ import { EMBEDDED_MENTION_REGEX, ExtendedKind } from '@/constants'
 import { TImetaInfo } from '@/types'
 import { LRUCache } from 'lru-cache'
 import { Event, kinds, nip19 } from 'nostr-tools'
+import { resolveLegacyMentions } from './legacy-mention'
 import {
   generateBech32IdFromATag,
   generateBech32IdFromETag,
@@ -319,7 +320,7 @@ export function getEmbeddedNoteBech32Ids(event: Event) {
 
   const embeddedNoteBech32Ids: string[] = []
   const embeddedNoteRegex = /nostr:(note1[a-z0-9]{58}|nevent1[a-z0-9]+)/g
-  ;(event.content.match(embeddedNoteRegex) || []).forEach((note) => {
+  ;(resolveLegacyMentions(event).match(embeddedNoteRegex) || []).forEach((note) => {
     try {
       const { type, data } = nip19.decode(note.split(':')[1])
       if (type === 'nevent') {
@@ -340,7 +341,7 @@ export function getEmbeddedPubkeys(event: Event) {
   if (cache) return cache
 
   const embeddedPubkeySet = new Set<string>()
-  ;(event.content.match(EMBEDDED_MENTION_REGEX) || []).forEach((mention) => {
+  ;(resolveLegacyMentions(event).match(EMBEDDED_MENTION_REGEX) || []).forEach((mention) => {
     try {
       const { type, data } = nip19.decode(mention.split(':')[1])
       if (type === 'npub') {

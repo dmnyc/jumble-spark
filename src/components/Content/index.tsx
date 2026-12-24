@@ -15,6 +15,7 @@ import {
   TEmbeddedNode
 } from '@/lib/content-parser'
 import { getImetaInfosFromEvent } from '@/lib/event'
+import { resolveLegacyMentions } from '@/lib/legacy-mention'
 import { containsMarkdown } from '@/lib/markdown'
 import { parseNipCdInvocation } from '@/lib/nip-cd'
 import { getEmojiInfosFromEmojiTags, getImetaInfoFromImetaTag } from '@/lib/tag'
@@ -72,7 +73,7 @@ export default function Content({
   const preview = useNotePreview() || previewProp
   const canShowPreview = useWebPreviewPolicy()
   const translatedEvent = useTranslatedEvent(event?.id)
-  const resolvedContent = translatedEvent?.content ?? event?.content ?? content
+  const resolvedContent = event ? resolveLegacyMentions(event, translatedEvent?.content) : content
   const invocation = useMemo(
     () => (event && resolvedContent ? parseNipCdInvocation(resolvedContent) : undefined),
     [event, resolvedContent]

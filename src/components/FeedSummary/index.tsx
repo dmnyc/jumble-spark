@@ -13,6 +13,7 @@ import {
 } from '@/lib/content-parser'
 import { getEventAuthorPubkey, isMentioningMutedUsers, isNsfwEvent } from '@/lib/event-core'
 import { summarizeFeed, TFeedSummaryItem } from '@/lib/feed-summary'
+import { resolveLegacyMentions } from '@/lib/legacy-mention'
 import { toFeedTopic, toNote } from '@/lib/link'
 import { formatPubkey } from '@/lib/pubkey'
 import { useSecondaryPage } from '@/PageManager'
@@ -391,7 +392,7 @@ function PopularNote({ event }: { event: Event }) {
       }
     }
     let hasImage = false
-    const text = parseContent(event.content, [
+    const text = parseContent(resolveLegacyMentions(event), [
       EmbeddedEventParser,
       EmbeddedMentionParser,
       EmbeddedUrlParser,
